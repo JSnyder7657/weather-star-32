@@ -184,7 +184,7 @@ dependencies:
       type: idf
     version: 6.1.1
   jef-sure/dgx:
-    component_hash: e7e927552e50210998b0ace529aec62bcf9b0b9875c30c9032586da599945ce7
+    component_hash: 9212a836ebad6e63ba989cc881fc669f437e97b0b80a9081ae78d86f35611b29
     dependencies:
     - name: idf
       require: private
@@ -192,7 +192,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.10.17
+    version: 0.12.8
   joltwallet/littlefs:
     component_hash: e1a0f4a6adf821759cb34703a91107bbdce5d7ff6f4728f40ab012bb87842974
     dependencies:
@@ -220,6 +220,6 @@ direct_dependencies:
 - jef-sure/dgx
 - joltwallet/littlefs
 - protocol_examples_common
-manifest_hash: dad220a2e9beb0bef06df662d9f4d27aacdb857416f14d7e2965d7ad607a6688
+manifest_hash: 1462793201426a73033d3795b7a68d26858637cb34d62cda170db068aeca7ff7
 target: esp32
 version: 3.0.0

@@ -15,14 +15,14 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "bus/dgx_spi_esp32.h"
-#include "drivers/ili9341.h"
+#include "drivers/st7796s.h"
 #include "dgx_bits.h"
 #include "dgx_colors.h"
 #include "dgx_draw.h"
 #include "dgx_font.h"
 #include "fonts/DroidSansRegular9.h"
 #include "main.h"
-#include "drivers/vscreen.h"
+#include "dgx_vscreen.h"
 #include "iot_button.h"
 #include "button_gpio.h"
 #include "esp_netif_sntp.h"
@@ -35,9 +35,11 @@ uint16_t fast_blend(uint8_t alpha, uint32_t fgc, uint32_t bgc) {
   // Split out and blend 5-bit red and blue channels
   uint32_t rxb = bgc & 0xF81F;
   rxb += ((fgc & 0xF81F) - rxb) * (alpha >> 2) >> 6;
+  
   // Split out and blend 6-bit green channel
   uint32_t xgx = bgc & 0x07E0;
   xgx += ((fgc & 0x07E0) - xgx) * alpha >> 8;
+
   // Recombine channels
   return (rxb & 0xF81F) | (xgx & 0x07E0);
 }
@@ -57,7 +59,7 @@ void fill_rect_v_gradient(int16_t x, int16_t y, int w, int h, uint32_t color_1, 
 
 //*********************************************************************************************************************
 
-void add_image_to_fs(const uint16_t *image_data, const char *file_name, unsigned int size) {
+void fs_add_image(const uint16_t *image_data, const char *file_name, unsigned int size) {
         ESP_LOGI(TAG_INFO, "Opening file %s", file_name);
         
         char path_buffer[FILE_PATH_BUFFER_SIZE];
@@ -67,7 +69,6 @@ void add_image_to_fs(const uint16_t *image_data, const char *file_name, unsigned
             ESP_LOGE(TAG_ERROR, "Failed to open file for writing");
             return;
         }
-
         if (fwrite(image_data, sizeof(uint16_t), size, f) < size) {
             ESP_LOGI(TAG_ERROR, "Error during fwrite().");
         } else {
@@ -77,7 +78,7 @@ void add_image_to_fs(const uint16_t *image_data, const char *file_name, unsigned
         fclose(f);
 }
 
-uint16_t *get_image_data_from_fs(const char *file_name, size_t size) {
+uint16_t *fs_get_image_data(const char *file_name, size_t size) {
     char file_path_buffer[FILE_PATH_BUFFER_SIZE];
     snprintf(file_path_buffer, FILE_PATH_BUFFER_SIZE, "%s/%s", BASE_PATH, file_name);
     FILE *f = fopen(file_path_buffer, "rb");
@@ -86,7 +87,7 @@ uint16_t *get_image_data_from_fs(const char *file_name, size_t size) {
         ESP_LOGE(TAG_ERROR, "Error reading \"%s\".", file_name);
         return NULL;
     }
-    uint16_t *bitmap_buffer = (uint16_t*) malloc(size * sizeof(uint16_t));
+    uint16_t *bitmap_buffer = (uint16_t*) heap_caps_calloc(size, sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (bitmap_buffer == NULL) {
         error_bits = ERROR_FS_LOAD;
         ESP_LOGE(TAG_ERROR, "Error mallocing \"%s\".", file_name);
@@ -102,7 +103,7 @@ uint16_t *get_image_data_from_fs(const char *file_name, size_t size) {
 
 char* string_to_lower(const char *str) {
 	size_t len = strlen(str) + 1;
-	char *lower_str = (char*) malloc(len);
+	char *lower_str = (char*) heap_caps_calloc(len, sizeof(char), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 	memset(lower_str, 0, len);
 
 	unsigned int i;
@@ -113,7 +114,7 @@ char* string_to_lower(const char *str) {
 	return lower_str;
 }
 
-bool compare_strings(const char *str_1, const char *str_2, int usr_comp_size) {
+bool string_compare(const char *str_1, const char *str_2, int usr_comp_size) {
 	char *lower_str_1 = string_to_lower(str_1);
 	char *lower_str_2 = string_to_lower(str_2);
 
@@ -162,112 +163,135 @@ time_t get_utc_time_t_from_str(const char *datetime_str, const char *format) {
 
 //*********************************************************************************************************************
 
+dgx_font_context_t build_font_context(uint32_t color, int8_t scale) {
+    dgx_font_context_t font_context = {
+        .font = &DroidSansRegular9,
+        .color = color,
+        .scale = scale,
+        .scr = tft
+    };
+    return font_context;
+}
+
+draw_string_context_t build_draw_string_context(uint8_t format, int bound_w, int bound_h) {
+    draw_string_context_t context = {
+        .draw_mode = format,
+        .bound_w = bound_w,
+        .bound_h = bound_h
+    };
+    return context;
+}
+
+//*********************************************************************************************************************
+
 int divide_round_up(int a, int b) {
     return (a / b) + (a % b != 0);
 }
 
 //*********************************************************************************************************************
 
-struct MenuNode* find_grandparent_node(struct MenuNode *node, struct MenuNode *grandparent_node) {
+menu_node_t* menu_nodes_find_gp_node(menu_node_t *node, menu_node_t *grandparent_node) {
     if (node == NULL) return NULL;
 	if (node == curr_parent_node) return grandparent_node;
 	
 	// Recurse through the path of the first child.
-	struct MenuNode *node_1 = find_grandparent_node(node->first_child, node);
+	menu_node_t *node_1 = menu_nodes_find_gp_node(node->first_child, node);
 	if (node_1 != NULL) return node_1;
 
-	struct MenuNode *node_2 = find_grandparent_node(node->next_sibling, grandparent_node);
+	menu_node_t *node_2 = menu_nodes_find_gp_node(node->next_sibling, grandparent_node);
 	if (node_2 != NULL) return node_2;
 
 	return NULL;
 }
 
-void exit_menu() {
+void menu_action_exit() {
+    // Return to the main state cc view and reset the main state cycle timer.
+    curr_state = STATE_MAIN;
     curr_parent_node = root_menu_node;
     curr_section_lead_node = root_menu_node->first_child;
     curr_menu_node = curr_section_lead_node;
     curr_menu_pos = 0;
-
-    // Return to the main state cc view and reset the main state cycle timer.
-    curr_state = STATE_MAIN;
-    main_state_list.curr_node = main_state_list.root_node;
-    ESP_LOGI(TAG_INFO, "Resetting main_view_cycle_timer ...");
     xTimerReset(main_view_cycle_timer, 0);
     xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
 }
 
+void menu_action_back() {
+    curr_parent_node = menu_nodes_find_gp_node(root_menu_node, NULL);
+	if (curr_parent_node != NULL) {
+	    curr_section_lead_node = curr_parent_node->first_child;
+		curr_menu_node = curr_section_lead_node;
+		curr_menu_pos = 0;
+        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+	} else {
+        menu_action_exit();
+    }
+}
+
 void perform_menu_action() {
 	// Back (go back to the previous menu (parent node's parent))
-	if (compare_strings(MENU_OPTION_BACK, curr_menu_node->data, 4)) {
-		curr_parent_node = find_grandparent_node(root_menu_node, NULL);
-		if (curr_parent_node != NULL) {
-			curr_section_lead_node = curr_parent_node->first_child;
-			curr_menu_node = curr_section_lead_node;
-			curr_menu_pos = 0;
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
-		} else {
-            exit_menu();
-        }
-    } else if (compare_strings(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
+	if (string_compare(MENU_OPTION_BACK, curr_menu_node->data, 4)) {
+        menu_action_back();
+    } else if (string_compare(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
         curr_state = STATE_SI;
         xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
-	} else if (compare_strings(MENU_OPTION_CLEAR_ERROR_CODE, curr_menu_node->data, -1)) {
+	} else if (string_compare(MENU_OPTION_CLEAR_ERROR_CODE, curr_menu_node->data, -1)) {
         error_bits = 0x00;
         xTaskNotifyGiveIndexed(error_bits_task_handle, 0);
-    } else if (compare_strings(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
+    } else if (string_compare(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
         curr_state = STATE_SI;
         xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
-    } else if (compare_strings(MENU_OPTION_UPDATE_CC, curr_menu_node->data, -1)) {
+    } else if (string_compare(MENU_OPTION_UPDATE_CC, curr_menu_node->data, -1)) {
         xTaskNotifyGiveIndexed(cc_task_handle, 0);
         xTimerReset(cc_refresh_timer, 0);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_UPDATE_FORECASTS, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_UPDATE_FORECASTS, curr_menu_node->data, -1)) {
         xTaskNotifyGiveIndexed(forecast_task_handle, 0);
         xTimerReset(forecast_refresh_timer, 0);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_CLEAR, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_CLEAR, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_CLEAR);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_CLOUDY, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_CLOUDY, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_CLOUDY);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_FOG, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_FOG, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_FOG);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_PARTLY_CLOUDY, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_PARTLY_CLOUDY, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_PARTLY_CLOUDY);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_SNOW, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_SNOW, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_SNOW);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_SCATTERED_SHOWERS, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_SCATTERED_SHOWERS, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_SCATTERED_SHOWERS);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_THUNDERSTORM, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_THUNDERSTORM, curr_menu_node->data, -1)) {
         memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
         snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_THUNDERSTORM);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_TORNADO_WARNING, curr_menu_node->data, -1)) {
-        add_test_alert(MENU_OPTION_TORNADO_WARNING, JSON_EXTREME);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_TORNADO_WATCH, curr_menu_node->data, -1)) {
-        add_test_alert(MENU_OPTION_TORNADO_WATCH, JSON_MODERATE);
-        exit_menu();
-    } else if (compare_strings(MENU_OPTION_WRAPPED_TEXT, curr_menu_node->data, -1)) {
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_TORNADO_WARNING, curr_menu_node->data, -1)) {
+        alerts_add_test_alert(MENU_OPTION_TORNADO_WARNING, JSON_EXTREME);
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_TORNADO_WATCH, curr_menu_node->data, -1)) {
+        alerts_add_test_alert(MENU_OPTION_TORNADO_WATCH, JSON_MODERATE);
+        menu_action_exit();
+    } else if (string_compare(MENU_OPTION_WRAPPED_TEXT, curr_menu_node->data, -1)) {
         curr_state = STATE_WRAPPED_TEXT;
         xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
     }
 }
 
-struct MenuNode* create_menu_nodes(cJSON *curr_json, struct MenuNode *parent_node, bool part_of_array) {
+menu_node_t* create_menu_nodes(cJSON *curr_json, menu_node_t *parent_node, bool part_of_array) {
     // Create menu node.
-    struct MenuNode *new_node = (struct MenuNode*) calloc(1, sizeof(struct MenuNode));
+    menu_node_t *new_node = (menu_node_t*) heap_caps_calloc(1, sizeof(menu_node_t), 
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     snprintf(new_node->data, MENU_NODE_DATA_BUFFER_SIZE, "%s", 
         part_of_array ? curr_json->valuestring : curr_json->string);
     if (parent_node != NULL && parent_node->first_child == NULL) {
@@ -281,9 +305,9 @@ struct MenuNode* create_menu_nodes(cJSON *curr_json, struct MenuNode *parent_nod
     }
 
     cJSON *curr_arr_item = curr_json->child;
-    struct MenuNode *prev_node = NULL;
+    menu_node_t *prev_node = NULL;
     while (curr_arr_item != NULL) {
-        struct MenuNode *new_obj_arr_node = create_menu_nodes(curr_arr_item, new_node, next_parts_in_array);
+        menu_node_t *new_obj_arr_node = create_menu_nodes(curr_arr_item, new_node, next_parts_in_array);
         if (prev_node != NULL) {
             prev_node->next_sibling = new_obj_arr_node;
             new_obj_arr_node->prev_sibling = prev_node;
@@ -314,8 +338,9 @@ esp_err_t http_event_handler(esp_http_client_event_t *evt) {
 
 //*********************************************************************************************************************
 
-void add_main_state(const uint8_t state, const char *local_forecast, struct ExtForecastNode *ext_forecasts_root_node) {
-    struct MainStateNode *new_node = (struct MainStateNode *) calloc(1, sizeof(struct MainStateNode));
+void main_states_add(const uint8_t state, const char *local_forecast, ext_forecast_node_t *ext_forecasts_root_node) {
+    main_state_node_t *new_node = (main_state_node_t *) heap_caps_calloc(1, sizeof(main_state_node_t), 
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     new_node->state = state;
     new_node->ext_forecasts_root_node = ext_forecasts_root_node;
     snprintf(new_node->local_forecast, LOCAL_FORECAST_BUFFER_SIZE, "%s", local_forecast);
@@ -323,7 +348,7 @@ void add_main_state(const uint8_t state, const char *local_forecast, struct ExtF
     if (main_state_list.root_node->next_node == NULL) {
         main_state_list.root_node->next_node = new_node;
     } else {
-        struct MainStateNode *temp_node = main_state_list.root_node;
+        main_state_node_t *temp_node = main_state_list.root_node;
         while (temp_node->next_node != main_state_list.root_node) {
             temp_node = temp_node->next_node;
         }
@@ -332,12 +357,12 @@ void add_main_state(const uint8_t state, const char *local_forecast, struct ExtF
     new_node->next_node = main_state_list.root_node;
 }
 
-void remove_forecast_main_states() {
-    struct MainStateNode *temp_node = main_state_list.root_node->next_node;
-    struct MainStateNode *placeholder_node;
+void main_states_remove_forecast() {
+    main_state_node_t *temp_node = main_state_list.root_node->next_node;
+    main_state_node_t *placeholder_node;
     while (temp_node != main_state_list.root_node && temp_node != NULL) {
         placeholder_node = temp_node->next_node;
-        clear_ext_forecasts_list(temp_node->ext_forecasts_root_node);
+        ext_forecast_nodes_clear(temp_node->ext_forecasts_root_node);
         free(temp_node);
         temp_node = placeholder_node;
     }
@@ -347,9 +372,10 @@ void remove_forecast_main_states() {
 
 //*********************************************************************************************************************
 
-struct ExtForecastNode* create_ext_forecast_node(const char *desc, const char *day, uint8_t high_temp, uint8_t low_temp,
+ext_forecast_node_t* ext_forecast_nodes_create(const char *desc, const char *day, uint8_t high_temp, uint8_t low_temp,
         const char *start_time_str, const char *end_time_str) {
-    struct ExtForecastNode *new_node = (struct ExtForecastNode*) calloc(1, sizeof(struct ExtForecastNode));
+    ext_forecast_node_t *new_node = (ext_forecast_node_t*) heap_caps_calloc(1, sizeof(ext_forecast_node_t), 
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     memset(new_node->desc, 0, DESC_BUFFER_SIZE);
     snprintf(new_node->desc, DESC_BUFFER_SIZE, "%s", desc);
     snprintf(new_node->day, DAY_BUFFER_SIZE, "%s", day);
@@ -361,9 +387,9 @@ struct ExtForecastNode* create_ext_forecast_node(const char *desc, const char *d
     return new_node;
 }
 
-void clear_ext_forecasts_list(struct ExtForecastNode *root_node) {
-    struct ExtForecastNode *temp_node = root_node;
-    struct ExtForecastNode *placeholder_node;
+void ext_forecast_nodes_clear(ext_forecast_node_t *root_node) {
+    ext_forecast_node_t *temp_node = root_node;
+    ext_forecast_node_t *placeholder_node;
     while (temp_node != NULL) {
         placeholder_node = temp_node->next_node;
         free(temp_node);
@@ -376,68 +402,130 @@ void clear_ext_forecasts_list(struct ExtForecastNode *root_node) {
 void draw_header_rect() {
     fill_rect_v_gradient(HEADER_RECT_X_POS, HEADER_RECT_Y_POS, HEADER_RECT_W, HEADER_RECT_H, 
         DGX_COPPER(dgx_rgb_to_16), DGX_PURPLE(dgx_rgb_to_16));
+    
+    // Draw the logo.
+    draw_logo_bitmap(LOGO_IMG_SIZE, LOGO_IMG_X_POS, LOGO_IMG_Y_POS, LOGO_IMG_SCALE);        
 }
 
 void draw_header_string(const char *str) {
-    draw_string(str, HEADER_TEXT_X_POS, HEADER_TEXT_Y_POS, DGX_YELLOW(dgx_rgb_to_16), 2);
+    draw_string_context_t draw_string_context = {
+        .bound_w = HEADER_RECT_W,
+        .draw_mode = FORMAT_ALIGN_CENTER
+    };
+    draw_string(str, HEADER_TEXT_X_POS, HEADER_TEXT_Y_POS, 
+        build_font_context(DGX_YELLOW(dgx_rgb_to_16), HEADER_TEXT_FONT_SCALE), &draw_string_context);
 }
 
-void draw_string(const char *str, int16_t x, int16_t y, uint32_t color, int scale) {
-    dgx_font_string_utf8_screen(tft, x + SHADOW_OFFSET, y + SHADOW_OFFSET, str, DGX_BLACK(dgx_rgb_to_16), 
-        DgxOutputNormal, scale, DroidSansRegular9(), NULL, NULL);
-    dgx_font_string_utf8_screen(tft, x, y, str, color, DgxOutputNormal, scale, DroidSansRegular9(), NULL, NULL);
+void draw_string(const char *str, int16_t x, int16_t y, dgx_font_context_t font_context, 
+        draw_string_context_t *draw_string_context) {
+    dgx_font_context_t shadow_font_context = build_font_context(DGX_BLACK(dgx_rgb_to_16), font_context.scale);
+    
+    if (draw_string_context != NULL) {
+        int new_x_pos, str_width_px;
+        new_x_pos = x;
+
+        // Check if we need to wrap the text.
+        wrapped_string_data_t *data = NULL;
+        int len;
+        if (draw_string_context->draw_mode & FORMAT_WRAPPED) {
+            data = get_wrapped_string_rows(str, new_x_pos, y, draw_string_context->bound_w, 
+                draw_string_context->bound_h, &font_context, draw_string_context);
+            if (data == NULL) {
+                ESP_LOGE(TAG_ERROR, "Error wrapping string.");
+                return;
+            }
+            shadow_font_context.scale = font_context.scale; // The scale may have changed due to the text wrapping.
+            len = data->num_rows;
+        } else {
+            data = (wrapped_string_data_t *) heap_caps_calloc(1, sizeof(wrapped_string_data_t), 
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            snprintf(data->rows[0].str, strlen(str) + 1, "%s", str);
+            data->rows[0].y_pos = y;
+            len = 1;
+        }
+        
+        int i;
+        for (i = 0; i < len; i++) {
+            // Check the alignment specified before drawing.
+            if (draw_string_context->draw_mode & FORMAT_ALIGN_CENTER) {
+                str_width_px = dgx_font_bounds(&font_context, data->rows[i].str, NULL, NULL);
+                new_x_pos = x + ((draw_string_context->bound_w - str_width_px) >> 1);
+            } else if (draw_string_context->draw_mode & FORMAT_ALIGN_RIGHT) {
+                str_width_px = dgx_font_bounds(&font_context, data->rows[i].str, NULL, NULL);
+                new_x_pos = x + (draw_string_context->bound_w - str_width_px);
+            }
+            dgx_font_draw(&shadow_font_context, new_x_pos + SHADOW_OFFSET, data->rows[i].y_pos + SHADOW_OFFSET, 
+                data->rows[i].str);
+            dgx_font_draw(&font_context, new_x_pos, data->rows[i].y_pos, data->rows[i].str);
+        }
+        free(data);
+    } else {
+        dgx_font_draw(&shadow_font_context, x + SHADOW_OFFSET, y + SHADOW_OFFSET, str);
+        dgx_font_draw(&font_context, x, y, str);
+    }
 }
 
-void draw_string_wrapped(const char *str, int16_t x, int16_t y, uint32_t color, int scale, int16_t bound_width, 
-        int16_t bound_height) {
-    size_t str_len;            
+wrapped_string_data_t *get_wrapped_string_rows(const char *str, int16_t x, int16_t y, int16_t bound_width, 
+        int16_t bound_height, dgx_font_context_t *font_context, draw_string_context_t *draw_string_context) {
+    size_t str_len;
     if (str == NULL || (str_len = strlen(str)) < 1) {
         ESP_LOGI(TAG_INFO, "Did not write wrapped string since str was NULL or empty.");
-        return;
+        return NULL;
     }            
 
     // Calculate the text width, text height, and top offset in pixels.
-    int16_t top_offset, text_height;
-    int text_width = dgx_font_string_bounds(str, DroidSansRegular9(), &top_offset, &text_height) * scale;
-    top_offset *= scale;
-    text_height *= scale;
-    int row_advance = WRAPPED_TEXT_ROW_OFFEST * scale;
+    int top_offset, text_height;
+    int text_width = dgx_font_bounds(font_context, str, &top_offset, &text_height);
 
     // If the text width is less than or equal to the bound width, we can just draw the string normally.
     if (text_width <= bound_width) {
-        draw_string(str, x, y - top_offset + row_advance, color, scale);
+        wrapped_string_data_t *data = (wrapped_string_data_t*) heap_caps_calloc(1, sizeof(wrapped_string_data_t), 
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        snprintf(data->rows[0].str, strlen(str) + 1, "%s", str);
+        data->rows[0].y_pos = y - top_offset + WRAPPED_TEXT_ROW_OFFEST;
+        data->num_rows = 1;
+        return data;
     } else {
         // Allocate heap space for the rows.
-        char **row_contents = (char**) malloc((WRAPPED_TEXT_MAX_NUM_ROWS * sizeof(char *)));
-        for (int i = 0; i < WRAPPED_TEXT_MAX_NUM_ROWS; i++) {
-            row_contents[i] = (char *) malloc(WRAPPED_TEXT_TEMP_BUFFER_SIZE * sizeof(char));
+        char **row_content = (char**) heap_caps_calloc(WRAPPED_TEXT_MAX_NUM_ROWS, sizeof(char*), 
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int i;
+        for (i = 0; i < WRAPPED_TEXT_MAX_NUM_ROWS; i++) {
+            row_content[i] = (char*) heap_caps_calloc(WRAPPED_TEXT_TEMP_BUFFER_SIZE, sizeof(char), 
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (row_content[i] == NULL) {
+                    int j;
+                    for (j = 0; j < i; j++) {
+                        free(row_content[j]);
+                    }
+                    free(row_content);
+                    return NULL;
+            }
         }
 
-        char row_buffer[WRAPPED_TEXT_TEMP_BUFFER_SIZE] = {0};
+        char row_buffer[WRAPPED_TEXT_TEMP_BUFFER_SIZE];
         const char *p = str;
         size_t row_len = 0;
         int num_rows = 0;
         while (*p) {
-            // Get the next word in the string.
-            while (*p == ' ') p++;  // Advance p past any spaces at the current position. *p means "the character/byte that p poitns to."
-            if (*p == '\0') break;  // If p now points to '\0'—the string’s end—there’s no word left, so stop.
+            // Get the next word in the string.    
+            while (*p == ' ') p++;
+            if (*p == '\0') break;
             
-            const char *word = p;  // Remember where the word starts. word points into the original string; it doesn’t copy the word.
-            while (*p != '\0' && *p != ' ') p++;  // Advance p until it reaches a space or the end of the string. Now p points just past the word.
-            size_t word_bytes = (size_t) (p - word);  // Subtract the starting address from the ending address to get the word's length in bytes.
+            const char *word = p;
+            while (*p != '\0' && *p != ' ') p++;
+            size_t word_bytes = (size_t) (p - word);
 
             // If the word is too large for the buffer, just break and don't render it.
-            if (word_bytes + 1 > sizeof(row_buffer)) {
-                break;
-            }
+            if (word_bytes + 1 > sizeof(row_buffer)) break;
 
             size_t separator_bytes = (row_len > 0) ? 1 : 0;
             size_t needed = row_len + separator_bytes + word_bytes + 1;
-            if (needed > sizeof row_buffer && row_len > 0) {
-                if (num_rows >= WRAPPED_TEXT_MAX_NUM_ROWS) {
-                    break;  // If there's too many rows, just stop.
-                }
-                memcpy(row_contents[num_rows++], row_buffer, row_len + 1);
+
+            // If the space needed is greater than what's available, we need to start a new row.
+            if (needed > sizeof(row_buffer) && row_len > 0) {
+                if (num_rows >= WRAPPED_TEXT_MAX_NUM_ROWS) break;  // If there's too many rows, just stop.
+                memcpy(row_content[num_rows++], row_buffer, row_len + 1);
                 memset(row_buffer, 0, WRAPPED_TEXT_TEMP_BUFFER_SIZE);
                 separator_bytes = 0;
                 row_len = 0;
@@ -446,24 +534,21 @@ void draw_string_wrapped(const char *str, int16_t x, int16_t y, uint32_t color, 
             // Keep track of the previous length.
             size_t old_len = row_len;
 
-            // Add the separator to the buffer if necessary before adding the word.
-            if (separator_bytes) {
-                row_buffer[row_len++] = ' ';
-            }
+            // Add the separator to the buffer if necessary before adding the word to the current row.
+            if (separator_bytes) row_buffer[row_len++] = ' ';
             memcpy(row_buffer + row_len, word, word_bytes);
             row_len += word_bytes;
             row_buffer[row_len] = '\0';
 
             // Calculate the width the text will be rendered at. Check if the row will fit. If it doesn't, then remove 
             // the word we just added and put it on a new row instead.
-            int16_t unused_top, unused_height;
-            int candidate_width = dgx_font_string_bounds(row_buffer, DroidSansRegular9(), &unused_top, &unused_height) 
-                * scale;
+            int unused_top, unused_height;
+            int candidate_width = dgx_font_bounds(font_context, row_buffer, &unused_top, &unused_height);
             if (candidate_width > bound_width && old_len > 0) {
                 // Add row without the new word.
                 row_buffer[old_len] = '\0';
                 row_len = old_len;
-                memcpy(row_contents[num_rows++], row_buffer, row_len + 1);
+                memcpy(row_content[num_rows++], row_buffer, row_len + 1);
 
                 // Start a new row with the new word.
                 memset(row_buffer, 0, WRAPPED_TEXT_TEMP_BUFFER_SIZE);
@@ -473,37 +558,48 @@ void draw_string_wrapped(const char *str, int16_t x, int16_t y, uint32_t color, 
             }
         }
         if (row_len > 0 && num_rows < WRAPPED_TEXT_MAX_NUM_ROWS) {  // Save the last non-empty row.
-            memcpy(row_contents[num_rows++], row_buffer, row_len + 1);
+            memcpy(row_content[num_rows++], row_buffer, row_len + 1);
         }
 
         // If the bound_height is defined, check if the text will fit within the height according to the scale.
         // If it doesn't, then we'll need to force the scale down until it does.
-        int total_height = text_height + row_advance * (num_rows - 1);
-        if (bound_height != -1 && scale > 1 && ((total_height) > bound_height)) {
+        int total_height = text_height + WRAPPED_TEXT_ROW_OFFEST * (num_rows - 1);
+        if (bound_height != -1 && font_context->scale > 1 && ((total_height) > bound_height)) {
             // Free heap space.
-            for (int i = 0; i < WRAPPED_TEXT_MAX_NUM_ROWS; i++) {
-                free(row_contents[i]);
+            for (i = 0; i < WRAPPED_TEXT_MAX_NUM_ROWS; i++) {
+                free(row_content[i]);
             }
-            draw_string_wrapped(str, x, y, color, scale - 1, bound_width, bound_height);
+            free(row_content);
+
+            font_context->scale -= 1;
+            return get_wrapped_string_rows(str, x, y, bound_width, bound_height, font_context, draw_string_context);
         } else {
-            // Finally, write each row to the screen.
-            for (int i = 0; i < num_rows; i++) {
-                draw_string(row_contents[i], x, y - top_offset + row_advance * i, color, scale);
+            // Create wrapped row structs for each row.
+            wrapped_string_data_t *data = (wrapped_string_data_t*) heap_caps_calloc(1, sizeof(wrapped_string_data_t), 
+                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            data->num_rows = num_rows;
+            for (i = 0; i < num_rows; i++) {
+                snprintf(data->rows[i].str, strlen(row_content[i]) + 1, "%s", row_content[i]);
+                data->rows[i].y_pos = y - top_offset + WRAPPED_TEXT_ROW_OFFEST * i;
             }
+
             // Free heap space.
-            for (int i = 0; i < WRAPPED_TEXT_MAX_NUM_ROWS; i++) {
-                free(row_contents[i]);
+            for (i = 0; i < WRAPPED_TEXT_MAX_NUM_ROWS; i++) {
+                free(row_content[i]);
             }
+            free(row_content);
+            
+            return data;
         }
     }
 }
 
-void draw_alert(struct AlertNode *alert) {
+void draw_alert(alert_node_t *alert) {
     // Determine the banner color.
     uint32_t color;
-    if (compare_strings(JSON_EXTREME, alert->severity, -1)) {
+    if (string_compare(JSON_EXTREME, alert->severity, -1)) {
         color = DGX_RED(dgx_rgb_to_16);
-    } else if (compare_strings(JSON_SEVERE, alert->severity, -1)) {
+    } else if (string_compare(JSON_SEVERE, alert->severity, -1)) {
         color = DGX_ORANGE(dgx_rgb_to_16);
     } else {
         color = DGX_YELLOW(dgx_rgb_to_16);
@@ -511,20 +607,27 @@ void draw_alert(struct AlertNode *alert) {
 
     // We don't need to clear the screen since we want the banner to display on top of anything on screen.
     dgx_fill_rectangle(tft, ALERT_RECT_X_POS, ALERT_RECT_Y_POS, tft->width, ALERT_RECT_H, color);
-    draw_string(alert->data, ALERT_TEXT_X_POS, ALERT_TEXT_Y_POS, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string(alert->data, ALERT_TEXT_X_POS, ALERT_TEXT_Y_POS, build_font_context(DGX_WHITE(dgx_rgb_to_16), 2), NULL);
 }
 
 void draw_date_time() {
-    draw_string(date, DATE_X_POS, DATE_Y_POS, DGX_WHITE(dgx_rgb_to_16), 2);
-    draw_string(time_, TIME_X_POS, TIME_Y_POS, DGX_WHITE(dgx_rgb_to_16), 2);
+    dgx_font_context_t font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string(date, DATE_X_POS, DATE_Y_POS, font_context, NULL);
+    draw_string(time_, TIME_X_POS, TIME_Y_POS, font_context, NULL);
 }
 
 void draw_exit_instructions(int x, int y) {
-    draw_string(MENU_PRESS_MENU_BTN_TO_EXIT_VIEW, x, y, DGX_YELLOW(dgx_rgb_to_16), 1);
+    dgx_font_context_t font_context = build_font_context(DGX_YELLOW(dgx_rgb_to_16), EXIT_MESSAGE_FONT_SCALE);
+    draw_string_context_t draw_string_context = {
+        .draw_mode = FORMAT_ALIGN_RIGHT,
+        .bound_w = MAIN_CONTAINER_W - 10
+    };
+    draw_string(MENU_PRESS_MENU_BTN_TO_EXIT_VIEW, 0, y, font_context, &draw_string_context);
 }
 
 void draw_bitmap(const uint16_t *bitmap, int size, int x, int y, uint32_t scale) {
     if (bitmap == NULL) {
+        ESP_LOGE(TAG_ERROR, "Error loading bitmap. Bitmap data array NULL.");
         return;
     }
 
@@ -556,88 +659,94 @@ void draw_bitmap(const uint16_t *bitmap, int size, int x, int y, uint32_t scale)
 
     // Draw both images.
     dgx_screen_t *image = dgx_vscreen_from_array(shadow_image, size, size, 16, DgxScreenRGB);
+    if (image == NULL) ESP_LOGE(TAG_ERROR, "dgx_vscreen_from_array() 1 returned NULL.");
     dgx_vscreen_to_screen(tft, x + SHADOW_OFFSET, y + SHADOW_OFFSET, image, 
         DGX_VSCREEN_SCALE(scale) | DGX_VSCREEN_TRANSPARENT);
     free(image);
 
     image = dgx_vscreen_from_array(image_be, size, size, 16, DgxScreenRGB);
+    if (image == NULL) ESP_LOGE(TAG_ERROR, "dgx_vscreen_from_array() 2 returned NULL.");
     dgx_vscreen_to_screen(tft, x, y, image, DGX_VSCREEN_SCALE(scale) | DGX_VSCREEN_TRANSPARENT);
     free(image);
 }
 
 void draw_low_arrow_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = get_image_data_from_fs(FILE_LOW_BIN, ICON_IMG_SIZE);
+    uint16_t *image_data = fs_get_image_data(FILE_LOW_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
     free(image_data);
 }
 
 void draw_high_arrow_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = get_image_data_from_fs(FILE_HIGH_BIN, ICON_IMG_SIZE);
+    uint16_t *image_data = fs_get_image_data(FILE_HIGH_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
     free(image_data);
 }
 
 void draw_dew_point_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = get_image_data_from_fs(FILE_DEWPOINT_BIN, 1024);
+    uint16_t *image_data = fs_get_image_data(FILE_DEWPOINT_BIN, 1024);
+    draw_bitmap(image_data, size, x, y, scale);
+    free(image_data);
+}
+
+void draw_logo_bitmap(int size, int x, int y, uint32_t scale) {
+    uint16_t *image_data = fs_get_image_data(FILE_LOGO_BIN, 1024);
     draw_bitmap(image_data, size, x, y, scale);
     free(image_data);
 }
 
 void draw_noaa_logo_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = get_image_data_from_fs(FILE_NOAA_BIN, ICON_IMG_SIZE);
+    uint16_t *image_data = fs_get_image_data(FILE_NOAA_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
     free(image_data);
 }
 
-void draw_ext_forecast_condition_bitmap(const char *condition, uint8_t day) {
-    int img_x_pos = day == 0 ? EF_DAY_1_IMG_X_POS : EF_DAY_2_IMG_X_POS;
-
-    if (string_contains(condition, CC_CLEAR, false) || string_contains(condition, JSON_SUNNY, false)) {
-        draw_condition_clear(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE, false);
-    } else if (string_contains(condition, CC_PARTLY, false)) {
-        draw_condition_partly_cloudy(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE);
+void draw_ext_forecast_condition_bitmap(const char *condition, int16_t container_x_pos) {
+    if (string_contains(condition, CC_PARTLY, false)) {
+        draw_condition_partly_cloudy(EF_IMG_SIZE, container_x_pos + 40, EF_IMG_Y_POS, EF_IMG_SCALE, false);
+    } else if (string_contains(condition, CC_CLEAR, false) || string_contains(condition, JSON_SUNNY, false)) {
+        draw_condition_clear(EF_IMG_SIZE, container_x_pos + 40, EF_IMG_Y_POS, EF_IMG_SCALE, false);        
     } else if (string_contains(condition, CC_CLOUDY, false)) {
-        draw_condition_cloudy(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE);
+        draw_condition_cloudy(EF_IMG_SIZE, container_x_pos + 10, EF_IMG_Y_POS, EF_IMG_SCALE);
     } else if (string_contains(condition, CC_SNOW, false)) {
-        draw_condition_snow(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE);
+        draw_condition_snow(EF_IMG_SIZE, container_x_pos + 40, EF_IMG_Y_POS, EF_IMG_SCALE);
     } else if (string_contains(condition, CC_THUNDER, false)) {
-        draw_condition_storm(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE);
+        draw_condition_storm(EF_IMG_SIZE, container_x_pos + 40, EF_IMG_Y_POS, EF_IMG_SCALE);
     } else if (string_contains(condition, CC_RAIN, false) || string_contains(condition, CC_SHOWERS, false)) {
-        draw_condition_rain(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE);
+        draw_condition_rain(EF_IMG_SIZE, container_x_pos + 40, EF_IMG_Y_POS, EF_IMG_SCALE);
     } else {
-        draw_condition_unknown(EF_IMG_SIZE, img_x_pos, EF_IMG_Y_POS, EF_IMG_SCALE);
+        draw_condition_unknown(EF_IMG_SIZE, container_x_pos + 40, EF_IMG_Y_POS, EF_IMG_SCALE);
     }
 }
 
 void draw_condition_bitmap(const char *condition) {
-    if (string_contains(condition, CC_CLEAR, false) || string_contains(condition, JSON_SUNNY, false)) {
-        draw_condition_clear(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE, true);
-    } else if (string_contains(condition, CC_PARTLY, false)) {
-        draw_condition_partly_cloudy(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE);
+    if (string_contains(condition, CC_PARTLY, false)) {
+        draw_condition_partly_cloudy(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE, true);
+    } else if (string_contains(condition, CC_CLEAR, false) || string_contains(condition, JSON_SUNNY, false)) {
+        draw_condition_clear(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE, true);
     } else if (string_contains(condition, CC_CLOUDY, false)) {
-        draw_condition_cloudy(CC_CONDITION_IMG_SIZE, 35, 85, CC_CONDITION_IMG_SCALE);
+        draw_condition_cloudy(CC_CONDITION_IMG_SIZE, 35, 145, CC_CONDITION_IMG_SCALE);
     } else if (string_contains(condition, CC_FOG, false) || string_contains(condition, CC_HAZE, false)) {
-        draw_condition_fog(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE);
+        draw_condition_fog(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE);
     } else if (string_contains(condition, CC_SNOW, false)) {
-        draw_condition_snow(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE);
+        draw_condition_snow(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE);
     } else if (string_contains(condition, CC_THUNDER, false)) {
-        draw_condition_storm(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE);
+        draw_condition_storm(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE);
     } else if (string_contains(condition, CC_RAIN, false) || string_contains(condition, CC_SHOWERS, false)) {
-        draw_condition_rain(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE);
+        draw_condition_rain(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE);
     } else {
-        draw_condition_unknown(CC_CONDITION_IMG_SIZE, 60, 80, CC_CONDITION_IMG_SCALE);
+        draw_condition_unknown(CC_CONDITION_IMG_SIZE, 60, 140, CC_CONDITION_IMG_SCALE);
     }
 }
 
 void draw_condition_clear(int size, int x, int y, uint32_t scale, bool time_sensistive) {
-    uint16_t *bitmap = time_sensistive ? get_image_data_from_fs(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, ICON_IMG_SIZE) 
-        : get_image_data_from_fs(FILE_SUN_BIN, ICON_IMG_SIZE);
+    uint16_t *bitmap = time_sensistive ? fs_get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) 
+        : fs_get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
     draw_bitmap(bitmap, size, x, y, scale);
     free(bitmap);
 }
 
 void draw_condition_cloudy(int size, int x, int y, uint32_t scale) {
-    uint16_t *bitmap = get_image_data_from_fs(FILE_CLOUD_BIN, ICON_IMG_SIZE);
+    uint16_t *bitmap = fs_get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
     draw_bitmap(bitmap, size, x, y, scale);
     draw_bitmap(bitmap, size, x + 30, y - 20, scale);
     draw_bitmap(bitmap, size, x + 60, y - 5, scale);
@@ -645,14 +754,16 @@ void draw_condition_cloudy(int size, int x, int y, uint32_t scale) {
 }
 
 void draw_condition_fog(int size, int x, int y, uint32_t scale) {
-    uint16_t *bitmap = get_image_data_from_fs(FILE_FOG_BIN, ICON_IMG_SIZE);
+    uint16_t *bitmap = fs_get_image_data(FILE_FOG_BIN, IMG_ARR_SIZE);
     draw_bitmap(bitmap, size, x, y, scale);
     free(bitmap);
 }
 
-void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale) {
-    uint16_t *sun_bitmap = get_image_data_from_fs(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, ICON_IMG_SIZE);
-    uint16_t *cloud_bitmap = get_image_data_from_fs(FILE_CLOUD_BIN, ICON_IMG_SIZE);
+void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale, bool time_sensitive) {
+    ESP_LOGI(TAG_INFO, "Condition contains \"partly\"");
+    uint16_t *sun_bitmap = time_sensitive ? fs_get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) : 
+        fs_get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
+    uint16_t *cloud_bitmap = fs_get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
     draw_bitmap(sun_bitmap, size, x, y, scale);
     draw_bitmap(cloud_bitmap, size, x - 20, y + 10, scale);
     free(sun_bitmap);
@@ -660,25 +771,25 @@ void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale) {
 }
 
 void draw_condition_rain(int size, int x, int y, uint32_t scale) {
-    uint16_t *rain_bitmap = get_image_data_from_fs(FILE_RAIN_BIN, ICON_IMG_SIZE);
+    uint16_t *rain_bitmap = fs_get_image_data(FILE_RAIN_BIN, IMG_ARR_SIZE);
     draw_bitmap(rain_bitmap, size, x, y, scale);
     free(rain_bitmap);
 }
 
 void draw_condition_snow(int size, int x, int y, uint32_t scale) {
-    uint16_t *snow_bitmap = get_image_data_from_fs(FILE_SNOW_BIN, ICON_IMG_SIZE);
+    uint16_t *snow_bitmap = fs_get_image_data(FILE_SNOW_BIN, IMG_ARR_SIZE);
     draw_bitmap(snow_bitmap, size, x, y, scale);
     free(snow_bitmap);
 }
 
 void draw_condition_storm(int size, int x, int y, uint32_t scale) {
-    uint16_t *storm_bitmap = get_image_data_from_fs(FILE_STORM_BIN, ICON_IMG_SIZE);
+    uint16_t *storm_bitmap = fs_get_image_data(FILE_STORM_BIN, IMG_ARR_SIZE);
     draw_bitmap(storm_bitmap, size, x, y, scale);
     free(storm_bitmap);
 }
 
 void draw_condition_unknown(int size, int x, int y, uint32_t scale) {
-    uint16_t *unknown_bitmap = get_image_data_from_fs(FILE_UNKNOWN_BIN, ICON_IMG_SIZE);
+    uint16_t *unknown_bitmap = fs_get_image_data(FILE_UNKNOWN_BIN, IMG_ARR_SIZE);
     draw_bitmap(unknown_bitmap, size, x, y, scale);
     free(unknown_bitmap);
 }
@@ -688,6 +799,12 @@ void draw_main_container() {
         DGX_DARKCYAN(dgx_rgb_to_16));
     dgx_fill_rectangle(tft, MAIN_CONTAINER_X_POS + 2, MAIN_CONTAINER_Y_POS + 2, MAIN_CONTAINER_W - 4, 
         MAIN_CONTAINER_H - 4, MAIN_CONTAINER_COLOR);
+}
+
+void draw_ext_forecast_container(int x, int y) {
+    dgx_fill_rectangle(tft, x, y, EF_CONTAINER_W, MAIN_CONTAINER_H, DGX_WHITE(dgx_rgb_to_16));
+    fill_rect_v_gradient(x + 2, y + 2, EF_CONTAINER_W - 4, MAIN_CONTAINER_H - 4, DGX_DARKCYAN(dgx_rgb_to_16), 
+        DGX_BLUE(dgx_rgb_to_16));
 }
 
 void clear_screen() {
@@ -708,7 +825,7 @@ bool get_bit_val_at_pos(uint8_t num, uint8_t bit_pos) {
 
 //*********************************************************************************************************************
 
-bool add_test_alert(const char *event, const char *severity) {
+bool alerts_add_test_alert(const char *event, const char *severity) {
     // Get the current local timestamp.
     time_t timestamp;
     time(&timestamp);
@@ -729,7 +846,7 @@ bool add_test_alert(const char *event, const char *severity) {
     strftime(date_time, DATE_TIME_STRING_BUFFER_SIZE, DATE_TIME_STRING_FORMAT, &utc_date_time_tm);
 
     // Add the alert and reset the alert cycle timer so that we can see the new alert in full time.
-    bool success = add_alert(event, date_time, severity);
+    bool success = alerts_add(event, date_time, severity);
     xTimerReset(alert_cycle_timer, 0);
 
     // Play EAS attention tone.
@@ -739,8 +856,9 @@ bool add_test_alert(const char *event, const char *severity) {
     return success;
 }
 
-bool add_alert(const char *event, const char *alert_exp_date_time, const char *severity) {
-    struct AlertNode *new_node = (struct AlertNode*) calloc(1, sizeof(struct AlertNode));
+bool alerts_add(const char *event, const char *alert_exp_date_time, const char *severity) {
+    alert_node_t *new_node = (alert_node_t*) heap_caps_calloc(1, sizeof(alert_node_t), 
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     snprintf(new_node->data, MENU_NODE_DATA_BUFFER_SIZE, "%s", event);
     snprintf(new_node->severity, SEVERITY_BUFFER_SIZE, "%s", severity);
     new_node->expire_time = get_utc_time_t_from_str(alert_exp_date_time, DATE_TIME_STRING_FORMAT);
@@ -763,8 +881,8 @@ bool remove_expired_alerts() {
         return false;
     }
 
-    struct AlertNode *temp_node = alert_list.root_node;
-    struct AlertNode *placeholder_node, *prev_node = NULL;
+    alert_node_t *temp_node = alert_list.root_node;
+    alert_node_t *placeholder_node, *prev_node = NULL;
     while (temp_node != NULL) {
         if (curr_time_utc <= temp_node->expire_time) {
             prev_node = temp_node;
@@ -849,7 +967,7 @@ bool update_alerts() {
     snprintf(request_url, REQUEST_URL_BUFFER_SIZE, "%s%s%s%s%s%s%s", API_HOST, NWS_API_ALERTS_URL_PART, PARAM_START, 
         NWS_API_URL_POINT_PARAM, LATITUDE, LAT_LONG_DELIM, LONGITUDE);
 
-    // Configure HTTP client50000
+    // Configure HTTP client
     config.url = request_url;
 
     // Initialize HTTP client and perform the HTTP GET request
@@ -907,8 +1025,8 @@ bool update_alerts() {
         snprintf(severity, SEVERITY_BUFFER_SIZE, "%s", cJSON_GetStringValue(cjson_obj_item));
 
         // Determine what to do depending on the severity of the alert.
-        if (compare_strings(JSON_EXTREME, severity, -1) || compare_strings(JSON_SEVERE, severity, -1) 
-            || compare_strings(JSON_MODERATE, severity, -1)) {
+        if (string_compare(JSON_EXTREME, severity, -1) || string_compare(JSON_SEVERE, severity, -1) 
+            || string_compare(JSON_MODERATE, severity, -1)) {
             // Get the event.
             cjson_obj_item = cJSON_GetObjectItem(cjson_arr_item_obj, JSON_EVENT);
 
@@ -934,7 +1052,7 @@ bool update_alerts() {
                 DATE_TIME_STRING_BUFFER_SIZE);
 
             // Finally, add the alert to the alert list.
-            add_alert(alert, alert_exp_date_time, severity);
+            alerts_add(alert, alert_exp_date_time, severity);
             alerts_added = true;
         }
     }
@@ -1119,7 +1237,7 @@ bool update_curr_conditions() {
             ESP_LOGE(TAG_ERROR, "Error parsing description from JSON.");
         } else {
             memset(desc_buffer, 0, DESC_BUFFER_SIZE);
-            snprintf(desc_buffer, DESC_BUFFER_SIZE, "%s", cJSON_GetStringValue(cjson_desc));
+            snprintf(desc_buffer, DESC_BUFFER_SIZE, "%s", desc);
             ESP_LOGI(TAG_INFO, "Parsed description");
         }
     }
@@ -1194,6 +1312,53 @@ bool update_curr_conditions() {
         }
     }
 
+    // Location
+    char location_buffer[DESC_BUFFER_SIZE];
+    cJSON *cjson_location = cJSON_GetObjectItem(cjson_properties, JSON_STATION_NAME);
+    if (cjson_location == NULL) {
+        error_bits = ERROR_P_JSON;
+        ESP_LOGE(TAG_ERROR, "Error parsing location from JSON.");
+    } else {
+        char *location = cJSON_GetStringValue(cjson_location);
+        if (location == NULL) {
+            error_bits = ERROR_P_JSON;
+            ESP_LOGE(TAG_ERROR, "Error parsing location from JSON.");
+        } else {
+            memset(location_buffer, 0, DESC_BUFFER_SIZE);
+            snprintf(location_buffer, DESC_BUFFER_SIZE, "%s", location);
+            ESP_LOGI(TAG_INFO, "Parsed location.");
+        }
+    }
+
+    // Ceiling
+    float ceiling = main_state_list.root_node->cc.ceiling;
+    cJSON *cjson_cloud_layers = cJSON_GetObjectItem(cjson_properties, JSON_CLOUD_LAYERS);
+    if (cjson_cloud_layers == NULL) {
+        error_bits = ERROR_P_JSON;
+        ESP_LOGE(TAG_ERROR, "Error parsing ceiling from JSON.");
+    } else {
+        cJSON *cjson_cloud_layers_item = cJSON_GetArrayItem(cjson_cloud_layers, 0);
+        if (cjson_cloud_layers_item == NULL) {
+            error_bits = ERROR_P_JSON;
+            ESP_LOGE(TAG_ERROR, "Error parsing visbility from JSON.");
+        } else {
+            cJSON *cjson_base = cJSON_GetObjectItem(cjson_cloud_layers_item, JSON_BASE);
+            if (cjson_base == NULL) {
+                error_bits = ERROR_P_JSON;
+                ESP_LOGE(TAG_ERROR, "Error parsing visbility from JSON.");
+            } else {
+                cJSON *cjson_ceiling_val = cJSON_GetObjectItem(cjson_base, JSON_VALUE);
+                if (!cJSON_IsNumber(cjson_ceiling_val)) {
+                    error_bits = ERROR_P_JSON;
+                    ESP_LOGE(TAG_ERROR, "Error parsing visbility from JSON.");
+                } else {
+                    ceiling = cJSON_GetNumberValue(cjson_ceiling_val) * 3.281;
+                    ESP_LOGI(TAG_INFO, "Parsed ceiling.");
+                }
+            }
+        }
+    }
+
     cJSON_Delete(cjson_root);
 
     // Calculate the wind direction string
@@ -1224,16 +1389,18 @@ bool update_curr_conditions() {
     main_state_list.root_node->cc.visibility = visibility;
     snprintf(main_state_list.root_node->cc.wind_dir, WIND_DIR_BUFFER_SIZE, "%s", wind_dir_buffer);
     main_state_list.root_node->cc.wind_speed = wind_speed;
+    snprintf(main_state_list.root_node->cc.location, DESC_BUFFER_SIZE, "%s", location_buffer);
+    main_state_list.root_node->cc.ceiling = ceiling;
 
     ESP_LOGI(TAG_INFO, "Finished updating current conditions: %lu B", esp_get_free_heap_size());
 
     return true;
 }
 
-bool update_forecast() {
+bool update_forecasts() {
     // Clear the forecasts we currently have stored.
     ESP_LOGI(TAG_INFO, "Removing existing forecast main states ...");
-    remove_forecast_main_states();
+    main_states_remove_forecast();
 
     // Configure the HTTP client.c *
     ESP_LOGI(TAG_INFO, "Getting new forecasts ...");
@@ -1331,7 +1498,8 @@ bool update_forecast() {
     char desc_buffer[DESC_BUFFER_SIZE], day_buffer[DAY_BUFFER_SIZE + 16], temp_day_buffer[DAY_BUFFER_SIZE + 16],
         start_time_buffer[DATE_TIME_STRING_BUFFER_SIZE], end_time_buffer[DATE_TIME_STRING_BUFFER_SIZE];
     uint8_t high_temp, low_temp = 0;
-    struct ExtForecastNode *ext_forecasts_root_node = NULL;
+    ext_forecast_node_t *ext_forecasts_root_node, *ext_forecasts_curr_node;
+    ext_forecasts_root_node = ext_forecasts_curr_node = NULL;
 
     cJSON *cjson_array_item = NULL;
     cJSON *cjson_temp_array_item = NULL;
@@ -1356,14 +1524,14 @@ bool update_forecast() {
         // If this is the first period, grab the forecast and add a main state node.
         if (i == 0) {
             cjson_array_obj_item = cJSON_GetObjectItem(cjson_array_item, JSON_DETAILED_FORECAST);
-            add_main_state(STATE_MAIN_LOCAL_FORECAST, cJSON_GetStringValue(cjson_array_obj_item), NULL);
+            main_states_add(STATE_MAIN_LOCAL_FORECAST, cJSON_GetStringValue(cjson_array_obj_item), NULL);
         }
 
         // Get the day. If it's "Tonight," then we need to grab the temperature, add it to the current condition's
         // low_temp field, and move on.
         cjson_array_obj_item = cJSON_GetObjectItem(cjson_array_item, JSON_NAME);
         snprintf(day_buffer, DAY_BUFFER_SIZE + 16, "%s", cJSON_GetStringValue(cjson_array_obj_item));
-        if (compare_strings(day_buffer, JSON_TONIGHT, -1)) {
+        if (string_compare(day_buffer, JSON_TONIGHT, -1)) {
             cjson_array_obj_item = cJSON_GetObjectItem(cjson_array_item, JSON_TEMPERATURE);
             main_state_list.root_node->cc.low_temp = cJSON_GetNumberValue(cjson_array_obj_item);
             count++;
@@ -1420,17 +1588,20 @@ bool update_forecast() {
         }
 
         // Add a new extended forecast node
-        struct ExtForecastNode *new_node = create_ext_forecast_node(desc_buffer, day_buffer, high_temp, low_temp, 
+        ext_forecast_node_t *new_node = ext_forecast_nodes_create(desc_buffer, day_buffer, high_temp, low_temp, 
             start_time_buffer, end_time_buffer);
         if (ext_forecasts_root_node == NULL) {
             ext_forecasts_root_node = new_node;
+            ext_forecasts_curr_node = ext_forecasts_root_node;
         } else {
-            ext_forecasts_root_node->next_node = new_node;
+            ext_forecasts_curr_node->next_node = new_node;
+            ext_forecasts_curr_node = new_node;
         }
 
-        // Add a forecast main state node every 2 forecasts or if we were only able to retrieve 1.
-        if (++itr_count == 2 || count == 1) {
-            add_main_state(STATE_MAIN_FORECAST, NULL, ext_forecasts_root_node);
+        // Add a forecast main state node every MAX_EF_COUNT_PER_MAIN_STATE forecasts or if we were only able to 
+        // retrieve 1.
+        if (++itr_count == MAX_EF_COUNT_PER_MAIN_STATE || count == 1) {
+            main_states_add(STATE_MAIN_FORECAST, NULL, ext_forecasts_root_node);
             ext_forecasts_root_node = NULL;
             itr_count = 0;
         }
@@ -1498,7 +1669,7 @@ void update_menu(bool menu, bool menu_up, bool menu_down) {
 			// Get the node 4 spots behind the current node and start the section with it.
             uint8_t starting_index = MENU_MAX_OPTIONS_DISPLAYED - 1;
 			uint8_t i = starting_index;
-			struct MenuNode *temp_node = curr_menu_node;
+			menu_node_t *temp_node = curr_menu_node;
 			while (i > 0 && temp_node->prev_sibling != NULL) {
 				temp_node = temp_node->prev_sibling;
 				i--;
@@ -1559,45 +1730,61 @@ void draw_cc_view() {
     // Write the date and time.
     draw_date_time();
 
-    // Write the high.
-    char stat_buff[CC_STAT_BUFFER_SIZE];
-    memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
-    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%d", main_state_list.root_node->cc.high_temp);
-    draw_high_arrow_bitmap(32, CC_HIGH_ARR_X_POS, CC_ARR_Y_POS, 1);
-    draw_string(stat_buff, CC_HIGH_TEMP_X_POS, CC_HIGH_LOW_TEMP_Y_POS, DGX_WHITE(dgx_rgb_to_16), 
-        CC_HIGH_LOW_TEMP_FONT_SCALE);
+    // Build contexts.
+    dgx_font_context_t small_font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 2);
+    dgx_font_context_t large_font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 3);
+    dgx_font_context_t location_font_context = build_font_context(DGX_YELLOW(dgx_rgb_to_16), 3);
 
-    // Write the low.
-    memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
-    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%d", main_state_list.root_node->cc.low_temp);
-    draw_low_arrow_bitmap(32, CC_LOW_ARR_X_POS, CC_ARR_Y_POS, 1);
-    draw_string(stat_buff, CC_LOW_TEMP_X_POS, CC_HIGH_LOW_TEMP_Y_POS, DGX_WHITE(dgx_rgb_to_16), 
-        CC_HIGH_LOW_TEMP_FONT_SCALE);
+    draw_string_context_t temperature_context = {
+        .bound_w = MAIN_CONTAINER_W >> 1,
+        .draw_mode = FORMAT_ALIGN_CENTER
+    };
+    draw_string_context_t value_context = {
+        .bound_w = MAIN_CONTAINER_W - 10,
+        .draw_mode = FORMAT_ALIGN_RIGHT
+    };
 
     // Write the temperature.
+    char stat_buff[CC_STAT_BUFFER_SIZE];
     memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
-    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%d %c", main_state_list.root_node->cc.temperature, temperature_char);
-    draw_string(stat_buff, CC_TEMP_X_POS, CC_TEMP_Y_POS, DGX_WHITE(dgx_rgb_to_16), 3);
+    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%d %c  %d  %d", main_state_list.root_node->cc.temperature, 
+        temperature_char, main_state_list.root_node->cc.high_temp, main_state_list.root_node->cc.low_temp);
+    draw_string(stat_buff, 10, CC_TEMP_Y_POS, large_font_context, &temperature_context);
 
-    // Write the wind data.
-    memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
-    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%s %.1f mph", main_state_list.root_node->cc.wind_dir, 
-        main_state_list.root_node->cc.wind_speed);
-    draw_string(stat_buff, CC_WIND_X_POS, CC_WIND_Y_POS, DGX_WHITE(dgx_rgb_to_16), 2);
+    // Write the location.
+    draw_string(main_state_list.root_node->cc.location, 10, 95, location_font_context, &value_context);
 
-    // Write the dew point
+    // Write the humidity.
+    draw_string("Humidity:", CC_HIGH_TEMP_X_POS, 125, large_font_context, NULL);
+    draw_string("-", 0, 125, large_font_context, &value_context);
+
+    // Write the dew point.
     memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
     snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%.1f %c", main_state_list.root_node->cc.dew_point, temperature_char);
-    draw_string(stat_buff, CC_DEW_POINT_X_POS, CC_DEW_POINT_Y_POS, DGX_WHITE(dgx_rgb_to_16), 2);
-    draw_dew_point_bitmap(CC_DEW_POINT_IMG_SIZE, CC_DEW_POINT_X_POS - 20, CC_DEW_POINT_IMG_Y_POS, 1);
+    draw_string(stat_buff, 0, CC_DEW_POINT_Y_POS, large_font_context, &value_context);
+    draw_string("Dewpoint:", CC_HIGH_TEMP_X_POS, CC_DEW_POINT_Y_POS, large_font_context, NULL);
+
+    // Write the ceiling.
+    memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
+    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%.1f ft", main_state_list.root_node->cc.ceiling);
+    draw_string(stat_buff, 0, CC_CEILING_Y_POS, large_font_context, &value_context);
+    draw_string("Ceiling:", CC_HIGH_TEMP_X_POS, CC_CEILING_Y_POS, large_font_context, NULL);
 
     // Write the visibility.
     memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
     snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "%d mi", main_state_list.root_node->cc.visibility);
-    draw_string(stat_buff, CC_VISIBILITY_X_POS, CC_VISIBILITY_Y_POS, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string(stat_buff, 0, CC_VISIBILITY_Y_POS, large_font_context, &value_context);
+    draw_string("Visibility:", CC_HIGH_TEMP_X_POS, CC_VISIBILITY_Y_POS, large_font_context, NULL);
+    
+    // Write the wind data.
+    memset(stat_buff, 0, CC_STAT_BUFFER_SIZE);
+    snprintf(stat_buff, CC_STAT_BUFFER_SIZE, "Wind: %s %.1f mph", main_state_list.root_node->cc.wind_dir, 
+        main_state_list.root_node->cc.wind_speed);
+    draw_string(stat_buff, CC_DESC_X_POS, CC_WIND_Y_POS, small_font_context, &temperature_context);
 
     // Write the current description.
-    draw_string(main_state_list.root_node->cc.desc, CC_DESC_X_POS, CC_DESC_Y_POS, DGX_WHITE(dgx_rgb_to_16), 3);
+    draw_string(main_state_list.root_node->cc.desc, CC_DESC_X_POS, CC_DESC_Y_POS, large_font_context, 
+        &temperature_context);
 
     // Determine what condition to draw based on the description.
     draw_condition_bitmap(main_state_list.root_node->cc.desc);
@@ -1625,8 +1812,13 @@ void draw_local_forecast_view() {
     draw_main_container();
 
     // Draw the forecast data.
-    draw_string_wrapped(main_state_list.curr_node->local_forecast, LF_TEXT_X_POS, LF_TEXT_Y_POS, 
-        DGX_WHITE(dgx_rgb_to_16), LF_TEXT_FONT_SCALE, LF_TEXT_BOUND_W, MAIN_CONTAINER_H);
+    draw_string_context_t draw_string_context = {
+        .draw_mode = FORMAT_WRAPPED,
+        .bound_w = LF_TEXT_BOUND_W,
+        .bound_h = MAIN_CONTAINER_H
+    };
+    draw_string(main_state_list.curr_node->local_forecast, LF_TEXT_X_POS, LF_TEXT_Y_POS, 
+        build_font_context(DGX_WHITE(dgx_rgb_to_16), LF_TEXT_FONT_SCALE), &draw_string_context);
 }
 
 void draw_ext_forecast_view() {
@@ -1643,38 +1835,59 @@ void draw_ext_forecast_view() {
     draw_date_time();
 
     // Draw the forecast data.
+    dgx_font_context_t hi_lo_font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
+    dgx_font_context_t hi_label_font_context = build_font_context(DGX_YELLOW(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
+    dgx_font_context_t lo_label_font_context = build_font_context(DGX_LIGHTBLUE(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
+    dgx_font_context_t day_font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 3);
+
+    int short_forecast_height = EF_CONTAINER_H >> 1;
+
+    draw_string_context_t day_context = {
+        .draw_mode = FORMAT_ALIGN_CENTER,
+        .bound_w = EF_CONTAINER_W
+    };
+    draw_string_context_t short_forecast_context = {
+        .draw_mode = FORMAT_ALIGN_CENTER | FORMAT_WRAPPED,  // This is currently broken it seems. 
+        // .draw_mode = FORMAT_WRAPPED,
+        .bound_w = EF_CONTAINER_W - 10,
+        .bound_h = short_forecast_height
+    };
+    draw_string_context_t hi_lo_context = {
+        .draw_mode = FORMAT_ALIGN_RIGHT,
+        .bound_w = EF_CONTAINER_W - 20
+    };
+
     uint8_t i = 0;
-    int day_x_pos, container_x_pos, high_temp_x_pos, low_temp_x_pos;
-    struct ExtForecastNode *temp_node = main_state_list.curr_node->ext_forecasts_root_node;
+    int16_t container_x_pos, high_temp_x_pos;
+    ext_forecast_node_t *temp_node = main_state_list.curr_node->ext_forecasts_root_node;
     char temperature_buffer[EF_TEMP_BUFFER_SIZE];
+
     while (temp_node != NULL) {
         // Draw container rectangle
-        container_x_pos = i == 0 ? EF_DAY_1_CONTAINER_X_POS : EF_DAY_2_CONTAINER_X_POS;
-        dgx_fill_rectangle(tft, container_x_pos, EF_CONTAINER_Y_POS, EF_CONTAINER_W + 4, EF_CONTAINER_H + 4, 
-            DGX_DARKCYAN(dgx_rgb_to_16));
-        dgx_fill_rectangle(tft, container_x_pos + 2, EF_CONTAINER_Y_POS + 2, EF_CONTAINER_W, EF_CONTAINER_H, 
-            MAIN_CONTAINER_COLOR);
+        container_x_pos = EF_DAY_CONTAINER_X_POS_BASE + (i * (EF_CONTAINER_W + EF_DAY_CONTAINER_X_POS_BASE));
+        draw_ext_forecast_container(container_x_pos, EF_CONTAINER_Y_POS);
 
         // Write the day.
-        day_x_pos = i == 0 ? EF_DAY_1_DAY_X_POS : EF_DAY_2_DAY_X_POS;
-        draw_string(temp_node->day, day_x_pos, EF_DAY_Y_POS, DGX_WHITE(dgx_rgb_to_16), 3);
+        draw_string(temp_node->day, container_x_pos, EF_DAY_Y_POS, day_font_context, &day_context);
         
         // Draw the icon.
-        draw_ext_forecast_condition_bitmap(temp_node->desc, i);
+        draw_ext_forecast_condition_bitmap(temp_node->desc, container_x_pos);
 
-        // Write the high temp.
-        high_temp_x_pos = i == 0 ? EF_DAY_1_HIGH_TEMP_X_POS : EF_DAY_2_HIGH_TEMP_X_POS;
+        // Write the short forecast.
+        draw_string(temp_node->desc, container_x_pos + 10, EF_SHORT_FORECAST_Y_POS, day_font_context, 
+            &short_forecast_context);
+
+        // Write the high and low temps.
+        high_temp_x_pos = container_x_pos + 20;
         snprintf(temperature_buffer, EF_TEMP_BUFFER_SIZE, "%d", temp_node->high_temp);
-        draw_string(temperature_buffer, high_temp_x_pos, EF_TEMP_Y_POS, DGX_WHITE(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
+        draw_string(temperature_buffer, high_temp_x_pos, EF_TEMP_Y_POS, hi_lo_font_context, NULL);
 
-        // Write the low temp.
-        low_temp_x_pos = i == 0 ? EF_DAY_1_LOW_TEMP_X_POS : EF_DAY_2_LOW_TEMP_X_POS;
         snprintf(temperature_buffer, EF_TEMP_BUFFER_SIZE, "%d", temp_node->low_temp);
-        draw_string(temperature_buffer, low_temp_x_pos, EF_TEMP_Y_POS, DGX_WHITE(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
+        draw_string(temperature_buffer, container_x_pos, EF_TEMP_Y_POS, hi_lo_font_context, &hi_lo_context);
 
-        // Draw the high and low arrows.
-        draw_low_arrow_bitmap(32, low_temp_x_pos - 35, EF_HIGH_LOW_ARR_Y_POS, 1);
-        draw_high_arrow_bitmap(32, high_temp_x_pos - 35, EF_HIGH_LOW_ARR_Y_POS, 1);
+        // Write the high and low temp labels.
+        draw_string("Hi", high_temp_x_pos, EF_TEMP_Y_POS - 27, hi_label_font_context, NULL);
+        draw_string("Lo", container_x_pos, EF_TEMP_Y_POS - 27, lo_label_font_context, &hi_lo_context);
 
         temp_node = temp_node->next_node;
         i += 1;
@@ -1704,7 +1917,7 @@ void draw_menu_view() {
 	char option[option_size];
 	memset(option, 0, option_size);
 
-	struct MenuNode *temp_curr_menu_node = curr_section_lead_node;
+	menu_node_t *temp_curr_menu_node = curr_section_lead_node;
 	uint8_t i = 0;
     uint32_t color;
 	while (temp_curr_menu_node != NULL && i < MENU_MAX_OPTIONS_DISPLAYED) {
@@ -1713,13 +1926,13 @@ void draw_menu_view() {
 		if (temp_curr_menu_node == curr_menu_node) {
             memcpy(option + option_len, cursor, cursor_size);
             color = DGX_ORANGE(dgx_rgb_to_16);
-        } else if (compare_strings(temp_curr_menu_node->data, MENU_OPTION_BACK, -1)) {
+        } else if (string_compare(temp_curr_menu_node->data, MENU_OPTION_BACK, -1)) {
             color = DGX_YELLOW(dgx_rgb_to_16);
         } else {
             color = DGX_WHITE(dgx_rgb_to_16);
         }
-        draw_string(option, MENU_OPTION_X_POS, MENU_OPTION_Y_POS + (MENU_OPTION_OFFSET * (i + 1)), color, 
-            MENU_TEXT_FONT_SCALE);
+        draw_string(option, MENU_OPTION_X_POS, MENU_OPTION_Y_POS + (MENU_OPTION_OFFSET * (i + 1)), 
+            build_font_context(color, MENU_TEXT_FONT_SCALE), NULL);
 
 		memset(option, 0, option_size);
 		temp_curr_menu_node = temp_curr_menu_node->next_sibling;
@@ -1741,19 +1954,28 @@ void draw_si_view() {
     // Draw container.
     draw_main_container();
 
+    draw_string_context_t value_context = {
+        .draw_mode = FORMAT_ALIGN_RIGHT,
+        .bound_w = (MAIN_CONTAINER_W >> 1) + 40
+    };
+
     // Draw system info
+    dgx_font_context_t font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), SI_FONT_SCALE);
     char heap_size[HEAP_SIZE_BUFFER_SIZE];
     uint32_t rem_heap_size = esp_get_free_heap_size();
-    snprintf(heap_size, HEAP_SIZE_BUFFER_SIZE, "Free Heap Size: %lu B", rem_heap_size);
-    draw_string(heap_size, SI_X_POS, SI_FREE_HEAP_SIZE_Y_POS, DGX_WHITE(dgx_rgb_to_16), SI_FONT_SCALE);
-
+    draw_string("Free heap size:", SI_X_POS, SI_FREE_HEAP_SIZE_Y_POS, font_context, NULL);
     memset(heap_size, 0, HEAP_SIZE_BUFFER_SIZE);
+    snprintf(heap_size, HEAP_SIZE_BUFFER_SIZE, "%lu B", rem_heap_size);
+    draw_string(heap_size, SI_X_POS, SI_FREE_HEAP_SIZE_Y_POS, font_context, &value_context);
+
+    draw_string("Min Free Heap Size:", SI_X_POS, SI_MIN_FREE_HEAP_SIZE_Y_POS, font_context, NULL);
     uint32_t min_free_heap_size = esp_get_minimum_free_heap_size();
-    snprintf(heap_size, HEAP_SIZE_BUFFER_SIZE, "Min Free Heap Size: %lu B", min_free_heap_size);
-    draw_string(heap_size, SI_X_POS, SI_MIN_FREE_HEAP_SIZE_Y_POS, DGX_WHITE(dgx_rgb_to_16), SI_FONT_SCALE);
+    memset(heap_size, 0, HEAP_SIZE_BUFFER_SIZE);
+    snprintf(heap_size, HEAP_SIZE_BUFFER_SIZE, "%lu B", min_free_heap_size);
+    draw_string(heap_size, SI_X_POS, SI_MIN_FREE_HEAP_SIZE_Y_POS, font_context, &value_context);
 
     // Draw exit instructions.
-    draw_exit_instructions(170, 220);
+    draw_exit_instructions(0, (MAIN_CONTAINER_Y_POS + MAIN_CONTAINER_H) - 10);
 }
 
 void draw_test_wrapped_text_view() {
@@ -1762,11 +1984,16 @@ void draw_test_wrapped_text_view() {
     
     dgx_fill_rectangle(tft, MAIN_CONTAINER_X_POS, MAIN_CONTAINER_Y_POS, MAIN_CONTAINER_W, MAIN_CONTAINER_H, 
         DGX_DARKCYAN(dgx_rgb_to_16));
-    dgx_fill_rectangle(tft, MAIN_CONTAINER_X_POS + 2, MAIN_CONTAINER_Y_POS + 2, MAIN_CONTAINER_W - 4, MAIN_CONTAINER_H - 4, 
-        MAIN_CONTAINER_COLOR);
+    dgx_fill_rectangle(tft, MAIN_CONTAINER_X_POS + 2, MAIN_CONTAINER_Y_POS + 2, MAIN_CONTAINER_W - 4, 
+        MAIN_CONTAINER_H - 4, MAIN_CONTAINER_COLOR);
 
-    draw_string_wrapped(TEST_WRAPPED_TEXT, MAIN_CONTAINER_X_POS + 5, 60, DGX_WHITE(dgx_rgb_to_16), 2, 
-        MAIN_CONTAINER_W - 4, MAIN_CONTAINER_H);
+    draw_string_context_t draw_string_context = {
+        .draw_mode = FORMAT_WRAPPED,
+        .bound_w = MAIN_CONTAINER_W - 4,
+        .bound_h = MAIN_CONTAINER_H
+    };
+    draw_string(TEST_WRAPPED_TEXT, MAIN_CONTAINER_X_POS + 5, 60, build_font_context(DGX_WHITE(dgx_rgb_to_16), 2), 
+        &draw_string_context);
 }
 
 void draw_curr_alert() {
@@ -1799,7 +2026,7 @@ void http_get_forecast(void *arg) {
             semaphore_taken = xSemaphoreTake(mutex, 0);
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        if (update_forecast() && curr_state == STATE_MAIN) {
+        if (update_forecasts() && curr_state == STATE_MAIN) {
             xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
         }
         xSemaphoreGive(mutex);
@@ -1820,9 +2047,9 @@ void http_get_alerts(void *arg) {
             xTimerReset(alert_cycle_timer, 0);
             xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
             
-            // Play EAS attention tone.
-            xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
-            xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
+            // // Play EAS attention tone.
+            // xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
+            // xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
         }
         xSemaphoreGive(mutex);
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -1891,6 +2118,9 @@ void menu_up_btn_event(void *arg, void *usr_data) {
 void menu_down_btn_event(void *arg, void *usr_data) {
     if (curr_state == STATE_MENU) {
         update_menu(false, false, true);
+    } else if (curr_state == STATE_MAIN) {
+        xTimerReset(main_view_cycle_timer, 0);
+        xTaskNotifyGiveIndexed(cycle_main_state_task_handle, 0);
     }
 }
 
@@ -2019,7 +2249,7 @@ void init_pins() {
     menu_btn_config.short_press_time = BTN_SHORT_PRESS_TIME_MS;
     menu_btn_gpio_config.gpio_num = PIN_MENU;
     menu_btn_gpio_config.active_level = BUTTON_INACTIVE;
-    menu_btn_gpio_config.disable_pull = true;
+    menu_btn_gpio_config.disable_pull = false;
     button_handle_t menu_btn;
     ESP_ERROR_CHECK(iot_button_new_gpio_device(&menu_btn_config, &menu_btn_gpio_config, &menu_btn));
 
@@ -2059,14 +2289,14 @@ bool init_display() {
         ESP_LOGE(TAG_ERROR, "dgx_spi_init failed.");
         return false;
     }
-    tft = dgx_ili9341_init(bus, GPIO_NUM_4, 0, 16, DgxScreenRGB);
+    tft = dgx_st7796s_init(bus, GPIO_NUM_4, GPIO_NUM_NC, 16, DgxScreenRGB, DGX_ST7796S_480X320);
     if (tft == NULL) {
         ESP_LOGE(TAG_ERROR, "dgx_ili9341_init failed");
-        bus->dispose(bus);
+        dgx_bus_dispose(&bus);
         return false;
     }
 
-    dgx_ili9341_orientation(tft, DgxScreenLeftRight, DgxScreenBottomTop, true);
+    dgx_screen_orientation(tft, DgxScreenLeftRight, DgxScreenBottomTop, true);
     
     clear_screen();
 
@@ -2164,8 +2394,9 @@ void init_fs() {
 }
 
 void init_main_states() {
-    struct MainStateNode *cc_node = (struct MainStateNode*) calloc(1, sizeof(struct MainStateNode));
-    struct CurrentConditions cc = {0};
+    main_state_node_t *cc_node = (main_state_node_t*) heap_caps_calloc(1, sizeof(main_state_node_t), 
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    cc_info_t cc = {0};
     cc_node->cc = cc;
     cc_node->ext_forecasts_root_node = NULL;
     cc_node->next_node = NULL;
@@ -2183,20 +2414,24 @@ void handle_init_error(const char *error_msg) {
 }
 
 void app_main(void) {
+    // ESP_ERROR_CHECK(nvs_flash_init());
+    // init_fs();
+    // add_image_to_fs(cloud_bitmap, FILE_CLOUD_BIN, IMG_ARR_SIZE);
+    // add_image_to_fs(sun_bitmap, FILE_SUN_BIN, IMG_ARR_SIZE);
+    // add_image_to_fs(moon_bitmap, FILE_MOON_BIN, IMG_ARR_SIZE);
+    // add_image_to_fs(storm_bitmap, FILE_STORM_BIN, IMG_ARR_SIZE);
+    // add_image_to_fs(rain_bitmap, FILE_RAIN_BIN, IMG_ARR_SIZE);
+    // add_image_to_fs(snwo_bitmap, FILE_SNOW_BIN, IMG_ARR_SIZE);
     // Initialize GPIO pins
     init_pins();
 
     // Initialize buzzers
-    init_buzzers();
+    // init_buzzers();
 
     // Create and initialize the display bus
     if (!init_display()) {
         handle_init_error("Failed to initialize display.");
     }
-
-    // Draw the footer string.
-    draw_string(FOOTER_WS32, 240, 220, DGX_YELLOW(dgx_rgb_to_16), 1);
-    draw_string(FOOTER_BY, 240, 230, DGX_WHITE(dgx_rgb_to_16), 1);
 
     // Init alert struct
     alert_list.root_node = NULL;
@@ -2207,29 +2442,30 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
     // Initialize network connection
-    draw_string("Establishing network connection ...", 0, 20, DGX_WHITE(dgx_rgb_to_16), 2);
+    dgx_font_context_t font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string("Establishing network connection ...", 0, 20, font_context, NULL);
     ESP_ERROR_CHECK(example_connect());
 
     // Set timezone
-    draw_string("Syncing system clock ...", 0, 50, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string("Syncing system clock ...", 0, 50, font_context, NULL);
     init_clock();
 
     // Initialize HTTP client
-    draw_string("Initializing HTTP client ...", 0, 80, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string("Initializing HTTP client ...", 0, 80, font_context, NULL);
     init_http_client_config();
 
     // Initialize the menu nodes
-    draw_string("Initializing menu ...", 0, 110, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string("Initializing menu ...", 0, 110, font_context, NULL);
     if (!init_menu()) {
         handle_init_error("Error initializing menu.");
     }
 
     // Initialize the file system
-    draw_string("Initializing file system ...", 0, 140, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string("Initializing file system ...", 0, 140, font_context, NULL);
     init_fs();
 
     // Initialize the main states
-    draw_string("Initializing main states ...", 0, 170, DGX_WHITE(dgx_rgb_to_16), 2);
+    draw_string("Initializing main states ...", 0, 170, font_context, NULL);
     init_main_states();
 
     // Create mutex for HTTP response buffer.
@@ -2237,26 +2473,25 @@ void app_main(void) {
 
     // Create tasks.
     BaseType_t result;
-    if ((result = xTaskCreate(http_get_alerts, "http_get_alerts", 8192, NULL, 1, &alert_task_handle)) != pdPASS) {
+    if ((result = xTaskCreate(http_get_alerts, "http_get_alerts", 16384, NULL, 1, &alert_task_handle)) != pdPASS) {
         handle_init_error("Error creating http_get_alerts task.");
     }
-    if ((result = xTaskCreate(http_get_curr_conditions, "http_get_curr_conditions", 8192, NULL, 2, &cc_task_handle)) 
+    if ((result = xTaskCreate(http_get_curr_conditions, "http_get_curr_conditions", 16384, NULL, 2, &cc_task_handle)) 
             != pdPASS) {
         handle_init_error("Error creating http_get_curr_conditions task.");
     }
-    if ((result = xTaskCreate(http_get_forecast, "http_get_forecast", 8192, NULL, 3, &forecast_task_handle)) 
+    if ((result = xTaskCreate(http_get_forecast, "http_get_forecast", 16384, NULL, 3, &forecast_task_handle)) 
             != pdPASS) {
         handle_init_error("Error creating http_get_forecast task.");
     }
-    if ((result = xTaskCreate(cycle_alerts, "cycle_alerts", 4028, NULL, 4, 
-            &cycle_alert_task_handler)) != pdPASS) {
+    if ((result = xTaskCreate(cycle_alerts, "cycle_alerts", 4028, NULL, 4, &cycle_alert_task_handler)) != pdPASS) {
         handle_init_error("Error creating cycle_alerts task.");
     }
     if ((result = xTaskCreate(cycle_main_states, "cycle_main_states", 4028, NULL, 5, 
             &cycle_main_state_task_handle)) != pdPASS) {
         handle_init_error("Error creating cycle_main_states task.");
     }
-    if ((result = xTaskCreate(check_and_update_display, "check_and_update_display", 8192, NULL, 6, 
+    if ((result = xTaskCreate(check_and_update_display, "check_and_update_display", 16384, NULL, 6, 
             &refresh_display_task_handle)) != pdPASS) {
         handle_init_error("Error creating check_and_update_display task.");
     }
@@ -2266,14 +2501,14 @@ void app_main(void) {
     if ((result = xTaskCreate(check_error_bits, "check_error_bits", 2048, NULL, 8, &error_bits_task_handle)) != pdPASS) {
         handle_init_error("Error creating check_error_bits task.");
     }
-    if ((result = xTaskCreate(play_eas_tone_buzzer_1, "play_eas_tone_buzzer_1", 1024, NULL, 9, &eas_task_handle_1)) 
-            != pdPASS) {
-        handle_init_error("Error creating play_eas_tone_buzzer_1 task.");
-    }
-    if ((result = xTaskCreate(play_eas_tone_buzzer_2, "play_eas_tone_buzzer_2", 1024, NULL, 10, &eas_task_handle_2)) 
-            != pdPASS) {
-        handle_init_error("Error creating play_eas_tone_buzzer_2_task.");
-    }
+    // if ((result = xTaskCreate(play_eas_tone_buzzer_1, "play_eas_tone_buzzer_1", 1024, NULL, 9, &eas_task_handle_1)) 
+    //         != pdPASS) {
+    //     handle_init_error("Error creating play_eas_tone_buzzer_1 task.");
+    // }
+    // if ((result = xTaskCreate(play_eas_tone_buzzer_2, "play_eas_tone_buzzer_2", 1024, NULL, 10, &eas_task_handle_2)) 
+    //         != pdPASS) {
+    //     handle_init_error("Error creating play_eas_tone_buzzer_2_task.");
+    // }
 
     // Trigger the initial data retrieval tasks
     curr_state = STATE_MAIN;

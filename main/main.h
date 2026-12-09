@@ -57,6 +57,9 @@
 #define JSON_SUNNY  "Sunny"
 #define JSON_VISIBILITY "visibility"
 #define JSON_DETAILED_FORECAST  "detailedForecast"
+#define JSON_STATION_NAME "stationName"
+#define JSON_CLOUD_LAYERS "cloudLayers"
+#define JSON_BASE "base"
 
 // Logging string constants
 #define TAG_HTTP_GET    "http_get"
@@ -131,7 +134,7 @@
 #define FILE_NOAA_BIN "noaa.bin"
 #define FILE_FOG_BIN  "fog.bin"
 
-#define ICON_IMG_SIZE 1024U
+#define IMG_ARR_SIZE 1024U
 
 // UI string constants
 #define HEADER_CURR_CONDITIONS   "Current Conditions"
@@ -142,7 +145,7 @@
 #define TEST_WRAPPED_TEXT "According to all known laws of aviation, there is no way that a bee should be able to fly. Its wings are too small to get its fat little body off the ground. The bee, of course, flies anyway. Because bees don't care what humans think is impossible."
 
 // Pin constants
-const gpio_num_t PIN_MENU = (gpio_num_t) GPIO_NUM_33;
+const gpio_num_t PIN_MENU = (gpio_num_t) GPIO_NUM_14;
 const gpio_num_t PIN_MENU_UP = (gpio_num_t) GPIO_NUM_34;
 const gpio_num_t PIN_MENU_DOWN = (gpio_num_t) GPIO_NUM_35;
 const gpio_num_t PIN_BUZZER_1 = (gpio_num_t) GPIO_NUM_25;
@@ -165,6 +168,7 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 #define TIME_ZONE "EST5EDT,M3.2.0,M11.1.0"
 #define DATE_TIME_STRING_FORMAT "%Y-%m-%dT%H:%M:%S"
 #define MAX_EF_COUNT  UINT8_C(7)
+#define MAX_EF_COUNT_PER_MAIN_STATE UINT8_C(3)
 
 // Menu constants
 #define MENU_JSON_STR "{\"Menu\":{\"Back\":0,\"Settings\":{\"Back\":0},\"Tests\":{\"Back\":0,\"EAS\":[\"Back\",\"Blizzard Watch\",\"Blizzard Warning\",\"Severe T'storm Watch\",\"Severe T'storm Warning\",\"Tornado Watch\",\"Tornado Warning\"],\"Current Conditions\":[\"Back\",\"Clear\",\"Cloudy\",\"Fog\",\"Partly Cloudy\",\"Scattered Showers\",\"Snow\",\"Thunderstorm\"],\"Wrapped Text\":0},\"View System Info\":0,\"Clear Error Code\":0,\"Update Forecasts\":0,\"Update Current Conditions\":0,\"Test\":0}}"
@@ -190,16 +194,17 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 
 #define HEADER_RECT_X_POS INT8_C(0)
 #define HEADER_RECT_Y_POS INT8_C(10)
-#define HEADER_RECT_W INT16_C(210)
+#define HEADER_RECT_W INT16_C(370)
 #define HEADER_RECT_H INT8_C(40)
 #define HEADER_TEXT_X_POS INT16_C(10)
 #define HEADER_TEXT_Y_POS INT16_C(35)
 
-#define DATE_X_POS INT16_C(220)
+#define DATE_X_POS INT16_C(380)
 #define DATE_Y_POS  INT8_C(25)
-#define TIME_X_POS  INT16_C(240)
+#define TIME_X_POS  INT16_C(400)
 #define TIME_Y_POS  INT8_C(45)
 
+#define EF_DAY_CONTAINER_X_POS_BASE INT8_C(10)
 #define EF_DAY_1_CONTAINER_X_POS  INT8_C(5)
 #define EF_DAY_2_CONTAINER_X_POS  INT8_C(165)
 #define EF_CONTAINER_Y_POS  INT8_C(60)
@@ -211,8 +216,10 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 #define EF_DAY_2_LOW_TEMP_X_POS  INT16_C(271)
 #define EF_DAY_1_HIGH_TEMP_X_POS INT8_C(45)
 #define EF_DAY_2_HIGH_TEMP_X_POS INT16_C(205)
-#define EF_TEMP_Y_POS  INT16_C(210)
+#define EF_TEMP_Y_POS  INT16_C(300)
 #define EF_TEMP_FONT_SCALE UINT8_C(3)
+
+#define EF_SHORT_FORECAST_Y_POS INT16_C(190)
 
 #define EF_CONTAINER_H  INT8_C(166)
 #define EF_CONTAINER_W  INT8_C(146)
@@ -234,25 +241,27 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 
 #define CC_HIGH_TEMP_X_POS  INT16_C(234)
 #define CC_LOW_TEMP_X_POS INT16_C(289)
-#define CC_HIGH_LOW_TEMP_Y_POS  INT8_C(95)
+#define CC_HIGH_LOW_TEMP_Y_POS  INT8_C(105)
 #define CC_HIGH_LOW_TEMP_FONT_SCALE  UINT8_C(2)
 
-#define CC_TEMP_X_POS INT16_C(255)
-#define CC_TEMP_Y_POS INT8_C(130)
+#define CC_TEMP_X_POS INT16_C(100)
+#define CC_TEMP_Y_POS INT8_C(90)
 
 #define CC_WIND_X_POS INT16_C(210)
-#define CC_WIND_Y_POS INT8_C(160)
+#define CC_WIND_Y_POS INT8_C(120)
 
 #define CC_DEW_POINT_X_POS  INT16_C(255)
-#define CC_DEW_POINT_Y_POS  INT16_C(185)
+#define CC_DEW_POINT_Y_POS  INT16_C(155)
 #define CC_DEW_POINT_IMG_Y_POS  INT16_C(170)
 #define CC_DEW_POINT_IMG_SIZE INT8_C(16)
 
 #define CC_VISIBILITY_X_POS INT16_C(190)
-#define CC_VISIBILITY_Y_POS INT16_C(185)
+#define CC_VISIBILITY_Y_POS INT16_C(215)
 
-#define CC_DESC_X_POS INT8_C(30)
-#define CC_DESC_Y_POS INT16_C(210)
+#define CC_DESC_X_POS INT8_C(10)
+#define CC_DESC_Y_POS INT16_C(260)
+
+#define CC_CEILING_Y_POS  INT8_C(185)
 
 #define CC_CONDITION_IMG_SIZE  INT8_C(32)
 #define CC_CONDITION_IMG_X_POS  INT8_C(65)
@@ -261,12 +270,12 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 
 #define MAIN_CONTAINER_X_POS  INT8_C(5)
 #define MAIN_CONTAINER_Y_POS  INT8_C(60)
-#define MAIN_CONTAINER_W  INT16_C(310)
-#define MAIN_CONTAINER_H  INT16_C(170)
+#define MAIN_CONTAINER_W  INT16_C(470)
+#define MAIN_CONTAINER_H  INT16_C(250)
 
 #define SI_X_POS INT8_C(10)
-#define SI_FREE_HEAP_SIZE_Y_POS INT8_C(60)
-#define SI_MIN_FREE_HEAP_SIZE_Y_POS INT8_C(90)
+#define SI_FREE_HEAP_SIZE_Y_POS INT8_C(80)
+#define SI_MIN_FREE_HEAP_SIZE_Y_POS INT8_C(110)
 #define SI_FONT_SCALE INT8_C(2)
 
 #define ALERT_TEXT_X_POS  INT8_C(10)
@@ -276,21 +285,32 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 #define ALERT_RECT_W  INT16_C(320)
 #define ALERT_RECT_H INT8_C(30)
 
-#define LF_TEXT_BOUND_W INT16_C(300)
+#define LF_TEXT_BOUND_W INT16_C(460)
 #define LF_TEXT_X_POS INT8_C(10)
 #define LF_TEXT_Y_POS INT8_C(65)
 #define LF_TEXT_FONT_SCALE  INT8_C(2)
 
-#define NOAA_LOGO_IMG_X_POS INT16_C(150)
+#define NOAA_LOGO_IMG_X_POS INT16_C(290)
 #define NOAA_LOGO_IMG_Y_POS INT8_C(12)
+
+#define LOGO_IMG_SIZE INT8_C(32)
+#define LOGO_IMG_X_POS  INT8_C(15)
+#define LOGO_IMG_Y_POS  INT8_C(-2)
+#define LOGO_IMG_SCALE  INT8_C(2)
 
 #define MENU_OPTION_X_POS  INT8_C(10)
 #define MENU_OPTION_Y_POS INT8_C(60)
 #define MENU_OPTION_OFFSET INT8_C(20)
 #define MENU_TEXT_FONT_SCALE  UINT8_C(2)
 
-#define WRAPPED_TEXT_ROW_OFFEST INT8_C(15)
-#define WRAPPED_TEXT_MAX_NUM_ROWS INT8_C(10)
+#define EXIT_MESSAGE_X_POS  INT8_C(170)
+#define EXIT_MESSAGE_Y_POS  INT16_C(220)
+#define EXIT_MESSAGE_FONT_SCALE INT8_C(1)
+
+#define HEADER_TEXT_FONT_SCALE  INT8_C(2)
+
+#define WRAPPED_TEXT_ROW_OFFEST INT8_C(20)
+#define WRAPPED_TEXT_MAX_NUM_ROWS UINT8_C(10)
 #define WRAPPED_TEXT_TEMP_BUFFER_SIZE UINT16_C(512)
 #define SHADOW_IMG_REPLACEMENT_COLOR  UINT16_C(0x1082)
 
@@ -330,55 +350,73 @@ const bool DEG_F = true;
 #define ERROR_REQUEST_URL_LIMIT UINT8_C(0x08)
 #define ERROR_FS_LOAD UINT8_C(0x09)
 
+// draw_string() constants
+#define FORMAT_WRAPPED  UINT8_C(0x01)
+#define FORMAT_ALIGN_CENTER UINT8_C(0x02)
+#define FORMAT_ALIGN_RIGHT  UINT8_C(0x04)
+
 // Structs
 //*********************************************************************************************************************
 
-struct MenuNode {
+typedef struct menu_node {
 	char data[MENU_NODE_DATA_BUFFER_SIZE];
-	struct MenuNode *first_child;
-	struct MenuNode *next_sibling;
-	struct MenuNode *prev_sibling;
-};
+	struct menu_node *first_child;
+	struct menu_node *next_sibling;
+	struct menu_node *prev_sibling;
+} menu_node_t;
 
-struct AlertNode {
+typedef struct alert_node {
   char data[MENU_NODE_DATA_BUFFER_SIZE];
   char severity[SEVERITY_BUFFER_SIZE];
   time_t expire_time;
-  struct AlertNode *next_node;
-};
+  struct alert_node *next_node;
+} alert_node_t;
 
-struct AlertList {
-  struct AlertNode *root_node;
-  struct AlertNode *curr_node;
-};
+typedef struct {
+  alert_node_t *root_node;
+  alert_node_t *curr_node;
+} alert_list_t;
 
-struct ExtForecastNode {
-  struct ExtForecastNode *next_node;
+typedef struct ext_forecast_node {
+  struct ext_forecast_node *next_node;
   char desc[DESC_BUFFER_SIZE], day[DAY_BUFFER_SIZE];
   time_t start_time, end_time;
   uint8_t high_temp, low_temp;
-};
+} ext_forecast_node_t;
 
-struct CurrentConditions {
+typedef struct {
   int16_t high_temp, low_temp, temperature, visibility;
-  float dew_point, wind_speed, wind_dir_f;
-  char desc[DESC_BUFFER_SIZE], wind_dir[WIND_DIR_BUFFER_SIZE];
-};
+  float dew_point, wind_speed, wind_dir_f, ceiling;
+  char desc[DESC_BUFFER_SIZE], wind_dir[WIND_DIR_BUFFER_SIZE], location[DESC_BUFFER_SIZE];
+} cc_info_t;
 
-struct MainStateNode {
+typedef struct main_state_node {
   uint8_t state;
   char local_forecast[LOCAL_FORECAST_BUFFER_SIZE];
-  struct MainStateNode *next_node;
-  struct CurrentConditions cc;
-  struct ExtForecastNode *ext_forecasts_root_node; // 2 ext forecasts per main state
-  
-};
+  struct main_state_node *next_node;
+  cc_info_t cc;
+  ext_forecast_node_t *ext_forecasts_root_node; // 3 ext forecasts per main state
+} main_state_node_t;
 
-struct MainStateList {
-  struct MainStateNode *root_node;
-  struct MainStateNode *curr_node;
-};
+typedef struct {
+  main_state_node_t *root_node;
+  main_state_node_t *curr_node;
+} main_state_list_t;
 
+typedef struct {
+  uint8_t draw_mode;  // DRAW_MODE_CENTER | DRAW_MODE_WRAPPED, etc.
+  int bound_w, bound_h;
+} draw_string_context_t;
+
+typedef struct {
+  char str[WRAPPED_TEXT_TEMP_BUFFER_SIZE];
+  int y_pos;
+} wrapped_string_row_t;
+
+typedef struct {
+  wrapped_string_row_t rows[WRAPPED_TEXT_MAX_NUM_ROWS];
+  int num_rows;
+} wrapped_string_data_t;
 
 // Global vars
 //*********************************************************************************************************************
@@ -408,15 +446,15 @@ time_t curr_time_utc;
 char temperature_char = 'C';
 
 // Alert list (singly linked list)
-struct AlertList alert_list;
+alert_list_t alert_list;
 
 // Menu variables
 uint8_t curr_state = STATE_INIT;
 int8_t curr_menu_pos = 0;
 
 // State and menu variables
-struct MenuNode *root_menu_node, *curr_parent_node, *curr_menu_node, *curr_section_lead_node, *global_temp_node;
-struct MainStateList main_state_list = {0};
+menu_node_t *root_menu_node, *curr_parent_node, *curr_menu_node, *curr_section_lead_node, *global_temp_node;
+main_state_list_t main_state_list = {0};
 
 // Error bits
 uint8_t error_bits = 0x00;
@@ -456,14 +494,18 @@ void fill_rect_v_gradient(int16_t x, int16_t y, int w, int h, uint32_t color_1, 
 
 //*********************************************************************************************************************
 
-uint16_t *get_image_data_from_fs(const char *file_name, size_t size);
-void add_image_to_fs(const uint16_t *image_data, const char *file_name, unsigned int size);
+uint16_t *fs_get_image_data(const char *file_name, size_t size);
+void fs_add_image(const uint16_t *image_data, const char *file_name, unsigned int size);
 
 //*********************************************************************************************************************
 
 char* string_to_lower(const char *str);
-bool compare_strings(const char *str_1, const char *str_2, int usr_comp_size);
+bool string_compare(const char *str_1, const char *str_2, int usr_comp_size);
 bool string_contains(const char *str_1, const char *str_2, bool case_sensitive);
+
+//*********************************************************************************************************************
+
+dgx_font_context_t build_font_context(uint32_t color, int8_t scale);
 
 //*********************************************************************************************************************
 
@@ -475,10 +517,11 @@ int divide_round_up(int a, int b);
 
 //*********************************************************************************************************************
 
-struct MenuNode* find_grandparent_node(struct MenuNode *node, struct MenuNode *grandparent_node);
-void exit_menu();
-void perform_menu_action();
-struct MenuNode* create_menu_nodes(cJSON *curr_json, struct MenuNode *parent_node, bool is_array);
+menu_node_t* menu_nodes_find_gp_node(menu_node_t *node, menu_node_t *grandparent_node);
+void menu_action_exit();
+void menu_action_back();
+void menu_action_perform();
+menu_node_t* menu_nodes_create(cJSON *curr_json, menu_node_t *parent_node, bool is_array);
 
 //*********************************************************************************************************************
 
@@ -486,25 +529,26 @@ esp_err_t http_event_handler(esp_http_client_event_t *evt);
 
 //*********************************************************************************************************************
 
-void add_main_state(const uint8_t state, const char *local_forecast, struct ExtForecastNode *forecasts_root_node);
-void remove_forecast_main_states();
+void main_states_add(const uint8_t state, const char *local_forecast, ext_forecast_node_t *forecasts_root_node);
+void main_states_remove_forecast();
 
 //*********************************************************************************************************************
 
-struct ExtForecastNode* create_ext_forecast_node(const char *desc, const char *day, uint8_t high_temp, uint8_t low_temp,
-    const char *start_time_str, const char *end_time_str);
-void clear_ext_forecasts_list(struct ExtForecastNode *root_node);
+ext_forecast_node_t* ext_forecast_nodes_create(const char *desc, const char *day, uint8_t high_temp, uint8_t low_temp,
+  const char *start_time_str, const char *end_time_str);
+void ext_forecast_nodes_clear (ext_forecast_node_t *root_node);
 
 //*********************************************************************************************************************
 
 void draw_header_rect();
 void draw_header_string(const char *str);
 
-void draw_string(const char *str, int16_t x, int16_t y, uint32_t color, int scale);
-void draw_string_wrapped(const char *str, int16_t x, int16_t y, uint32_t color, int scale, int16_t bound_width, 
-      int16_t bound_height);
+void draw_string(const char *str, int16_t x, int16_t y, dgx_font_context_t font_context, 
+  draw_string_context_t *draw_string_context);
+wrapped_string_data_t *get_wrapped_string_rows(const char *str, int16_t x, int16_t y, int16_t bound_width, 
+  int16_t bound_height, dgx_font_context_t *font_context, draw_string_context_t *draw_string_context);
 
-void draw_alert(struct AlertNode *alert);
+void draw_alert(alert_node_t *alert);
 
 void draw_date_time();
 void draw_exit_instructions(int x, int y);
@@ -515,19 +559,20 @@ void draw_high_arrow_bitmap(int size, int x, int y, uint32_t scale);
 void draw_dew_point_bitmap(int size, int x, int y, uint32_t scale);
 void draw_logo_bitmap(int size, int x, int y, uint32_t scale);
 void draw_noaa_logo_bitmap(int size, int x, int y, uint32_t scale);
-void draw_ext_forecast_condition_bitmap(const char *condition, uint8_t day);
+void draw_ext_forecast_condition_bitmap(const char *condition, int16_t container_x_pos);
 void draw_condition_bitmap(const char *condition);
 
 void draw_condition_clear(int size, int x, int y, uint32_t scale, bool time_sensitive);
 void draw_condition_cloudy(int size, int x, int y, uint32_t scale);
 void draw_condition_fog(int size, int x, int y, uint32_t scale);
-void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale);
+void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale, bool time_sensitive);
 void draw_condition_rain(int size, int x, int y, uint32_t scale);
 void draw_condition_snow(int size, int x, int y, uint32_t scale);
 void draw_condition_storm(int size, int x, int y, uint32_t scale);
 void draw_condition_unknown(int size, int x, int y, uint32_t scale);
 
 void draw_main_container();
+void draw_ext_forecast_container(int x, int y);
 
 void clear_screen();
 
@@ -538,16 +583,16 @@ bool get_bit_val_at_pos(uint8_t num, uint8_t bit_pos);
 
 //*********************************************************************************************************************
 
-bool add_test_alert(const char *event, const char *severity);
-bool add_alert(const char *event, const char *alert_exp_date_time, const char *severity);
-bool remove_expired_alerts();
+bool alerts_add_test_alert(const char *event, const char *severity);
+bool alerts_add(const char *event, const char *alert_exp_date_time, const char *severity);
+bool alerts_remove_expired();
 
 //*********************************************************************************************************************
 
 bool update_time();
 bool update_alerts();
 bool update_curr_conditions();
-bool update_forecast();
+bool update_forecasts();
 bool update_seven_seg();
 void update_menu(bool menu, bool menu_up, bool menu_down);
 void update_curr_alert();
