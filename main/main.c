@@ -2414,14 +2414,6 @@ void handle_init_error(const char *error_msg) {
 }
 
 void app_main(void) {
-    // ESP_ERROR_CHECK(nvs_flash_init());
-    // init_fs();
-    // add_image_to_fs(cloud_bitmap, FILE_CLOUD_BIN, IMG_ARR_SIZE);
-    // add_image_to_fs(sun_bitmap, FILE_SUN_BIN, IMG_ARR_SIZE);
-    // add_image_to_fs(moon_bitmap, FILE_MOON_BIN, IMG_ARR_SIZE);
-    // add_image_to_fs(storm_bitmap, FILE_STORM_BIN, IMG_ARR_SIZE);
-    // add_image_to_fs(rain_bitmap, FILE_RAIN_BIN, IMG_ARR_SIZE);
-    // add_image_to_fs(snwo_bitmap, FILE_SNOW_BIN, IMG_ARR_SIZE);
     // Initialize GPIO pins
     init_pins();
 
