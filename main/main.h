@@ -3,12 +3,35 @@
 
 #include <stdint.h>
 #include <shiftregister_gpio.h>
+#include "dgx_image.h"
+#include <string.h>
 #include <semaphore.h>
 #include <cJSON.h>
-#include "dgx_image.h"
+#include <esp_littlefs.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "driver/ledc.h"
+#include "nvs_flash.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
+#include "bus/dgx_spi_esp32.h"
+#include "drivers/st7796s.h"
 #include "dgx_bits.h"
+#include "dgx_draw.h"
+#include "dgx_font.h"
+#include "fonts/DroidSansRegular9.h"
+#include "dgx_vscreen.h"
 #include "iot_button.h"
 #include "button_gpio.h"
+#include "esp_netif_sntp.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
+#include "esp_adc/adc_oneshot.h"
+#include "protocol_examples_common.h"
 
 // Constants
 //*********************************************************************************************************************
@@ -144,18 +167,6 @@
 #define FOOTER_BY "Joshua Snyder"
 #define TEST_WRAPPED_TEXT "According to all known laws of aviation, there is no way that a bee should be able to fly. Its wings are too small to get its fat little body off the ground. The bee, of course, flies anyway. Because bees don't care what humans think is impossible."
 
-// Pin constants
-const gpio_num_t PIN_MENU = (gpio_num_t) GPIO_NUM_14;
-const gpio_num_t PIN_MENU_UP = (gpio_num_t) GPIO_NUM_34;
-const gpio_num_t PIN_MENU_DOWN = (gpio_num_t) GPIO_NUM_35;
-const gpio_num_t PIN_BUZZER_1 = (gpio_num_t) GPIO_NUM_25;
-const gpio_num_t PIN_BUZZER_2 = (gpio_num_t) GPIO_NUM_21;
-const gpio_num_t PIN_REG_SCLK = (gpio_num_t) GPIO_NUM_27;
-const gpio_num_t PIN_REG_OE = (gpio_num_t) GPIO_NUM_13;
-const gpio_num_t PIN_REG_SER = (gpio_num_t) GPIO_NUM_15;
-const gpio_num_t PIN_REG_RCLK = (gpio_num_t) GPIO_NUM_12;
-const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
-
 // API constants
 #define HTTP_GET_RESPONSE_BUFFER_SIZE   UINT16_C(32768)
 #define DATE_BUFFER_SIZE   UINT8_C(32)
@@ -185,7 +196,7 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 #define BUZZER_POWER_ON_FREQ  UINT16_C(1000)
 #define BUZZER_POWER_ON_DURATION_MS UINT16_C(250)
 #define EAS_TONE_DURATION_MS  UINT16_C(3000)
-#define BUZZER_DUTY UINT16_C(700)
+const ledc_timer_bit_t BUZZER_DUTY_RESOLUTION = LEDC_TIMER_16_BIT;
 
 // UI constants
 #define MAIN_CONTAINER_COLOR  dgx_rgb_to_16(41, 54, 103)
@@ -355,6 +366,19 @@ const bool DEG_F = true;
 #define FORMAT_ALIGN_CENTER UINT8_C(0x02)
 #define FORMAT_ALIGN_RIGHT  UINT8_C(0x04)
 
+// Pin constants
+const gpio_num_t PIN_MENU = (gpio_num_t) GPIO_NUM_14;
+const gpio_num_t PIN_MENU_UP = (gpio_num_t) GPIO_NUM_34;
+const gpio_num_t PIN_MENU_DOWN = (gpio_num_t) GPIO_NUM_35;
+const gpio_num_t PIN_BUZZER_1 = (gpio_num_t) GPIO_NUM_21;
+const gpio_num_t PIN_BUZZER_2 = (gpio_num_t) GPIO_NUM_22;
+const gpio_num_t PIN_BUZZER_VOL = (gpio_num_t) GPIO_NUM_25;
+const gpio_num_t PIN_REG_SCLK = (gpio_num_t) GPIO_NUM_27;
+const gpio_num_t PIN_REG_OE = (gpio_num_t) GPIO_NUM_13;
+const gpio_num_t PIN_REG_SER = (gpio_num_t) GPIO_NUM_15;
+const gpio_num_t PIN_REG_RCLK = (gpio_num_t) GPIO_NUM_12;
+const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
+
 // Structs
 //*********************************************************************************************************************
 
@@ -417,6 +441,11 @@ typedef struct {
   wrapped_string_row_t rows[WRAPPED_TEXT_MAX_NUM_ROWS];
   int num_rows;
 } wrapped_string_data_t;
+
+typedef struct {
+  ledc_mode_t speed_mode;
+  ledc_channel_t channel;
+} buzzer_task_args_t;
 
 // Global vars
 //*********************************************************************************************************************
@@ -482,6 +511,14 @@ TimerHandle_t alert_cycle_timer, main_view_cycle_timer, cc_refresh_timer, foreca
 // File system
 esp_vfs_littlefs_conf_t conf;
 
+// ADC
+adc_oneshot_unit_handle_t adcl_handle;
+adc_oneshot_unit_init_cfg_t adc_init_cfg;
+adc_oneshot_chan_cfg_t adc_chan_cfg;
+
+// Buzzer duty
+uint32_t curr_buzzer_duty;
+
 // Macro functions
 //*********************************************************************************************************************
 #define CONVERT_TO_UNITS(T, val) ({*val = DEG_F ? (*val * 1.8) + 32 : *val;})
@@ -491,6 +528,10 @@ esp_vfs_littlefs_conf_t conf;
 
 uint16_t fast_blend(uint8_t alpha, uint32_t fgc, uint32_t bgc);
 void fill_rect_v_gradient(int16_t x, int16_t y, int w, int h, uint32_t color_1, uint32_t color_2);
+
+//*********************************************************************************************************************
+
+bool read_buzzer_volume();
 
 //*********************************************************************************************************************
 
@@ -622,8 +663,7 @@ void menu_btn_event(void *arg, void *usr_data);
 void menu_up_btn_event(void *arg, void *usr_data);
 void menu_down_btn_event(void *arg, void *usr_data);
 
-void play_eas_tone_buzzer_1(void *arg);
-void play_eas_tone_buzzer_2(void *arg);
+void play_eas_tone_buzzer(void *arg);
 
 void cycle_alerts(void *arg);
 void cycle_main_states(void *arg);

@@ -1,33 +1,5 @@
-#include <string.h>
-#include <shiftregister_gpio.h>
-#include <semaphore.h>
-#include <cJSON.h>
-#include <esp_littlefs.h>
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "esp_system.h"
-#include "esp_wifi.h"
-#include "esp_event.h"
-#include "esp_log.h"
-#include "driver/ledc.h"
-#include "nvs_flash.h"
-#include "protocol_examples_common.h"
-#include "esp_http_client.h"
-#include "esp_crt_bundle.h"
-#include "bus/dgx_spi_esp32.h"
-#include "drivers/st7796s.h"
-#include "dgx_bits.h"
-#include "dgx_colors.h"
-#include "dgx_draw.h"
-#include "dgx_font.h"
-#include "fonts/DroidSansRegular9.h"
 #include "main.h"
-#include "dgx_vscreen.h"
-#include "iot_button.h"
-#include "button_gpio.h"
-#include "esp_netif_sntp.h"
-#include "esp_chip_info.h"
-#include "esp_flash.h"
+#include "dgx_colors.h"
 
 //*********************************************************************************************************************
 
@@ -59,23 +31,37 @@ void fill_rect_v_gradient(int16_t x, int16_t y, int w, int h, uint32_t color_1, 
 
 //*********************************************************************************************************************
 
+bool read_buzzer_volume() {
+    int duty;
+    esp_err_t err = adc_oneshot_read(adcl_handle, ADC_CHANNEL_4, &duty);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_ERROR, "Error reading buzzer volume.");
+        return false;
+    }
+    curr_buzzer_duty = (uint32_t) (duty << 3);
+    ESP_LOGI(TAG_INFO, "duty: %d curr_buzzer_duty: %u", duty, curr_buzzer_duty);
+    return true;
+}
+
+//*********************************************************************************************************************
+
 void fs_add_image(const uint16_t *image_data, const char *file_name, unsigned int size) {
-        ESP_LOGI(TAG_INFO, "Opening file %s", file_name);
+    ESP_LOGI(TAG_INFO, "Opening file %s", file_name);
         
-        char path_buffer[FILE_PATH_BUFFER_SIZE];
-        snprintf(path_buffer, FILE_PATH_BUFFER_SIZE, "%s/%s", BASE_PATH, file_name);
-        FILE *f = fopen(path_buffer, "wb");
-        if (f == NULL) {
-            ESP_LOGE(TAG_ERROR, "Failed to open file for writing");
-            return;
-        }
-        if (fwrite(image_data, sizeof(uint16_t), size, f) < size) {
-            ESP_LOGI(TAG_ERROR, "Error during fwrite().");
-        } else {
-            ESP_LOGI(TAG_INFO, "File written");
-        }
+    char path_buffer[FILE_PATH_BUFFER_SIZE];
+    snprintf(path_buffer, FILE_PATH_BUFFER_SIZE, "%s/%s", BASE_PATH, file_name);
+    FILE *f = fopen(path_buffer, "wb");
+    if (f == NULL) {
+        ESP_LOGE(TAG_ERROR, "Failed to open file for writing");
+        return;
+    }
+    if (fwrite(image_data, sizeof(uint16_t), size, f) < size) {
+        ESP_LOGI(TAG_ERROR, "Error during fwrite().");
+    } else {
+        ESP_LOGI(TAG_INFO, "File written");
+    }
         
-        fclose(f);
+    fclose(f);
 }
 
 uint16_t *fs_get_image_data(const char *file_name, size_t size) {
@@ -849,9 +835,11 @@ bool alerts_add_test_alert(const char *event, const char *severity) {
     bool success = alerts_add(event, date_time, severity);
     xTimerReset(alert_cycle_timer, 0);
 
-    // Play EAS attention tone.
-    xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
-    xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
+    // Read buzzer volume and play EAS attention tone.
+    if (read_buzzer_volume()) {
+        xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
+        xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
+    }
 
     return success;
 }
@@ -2047,9 +2035,11 @@ void http_get_alerts(void *arg) {
             xTimerReset(alert_cycle_timer, 0);
             xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
             
-            // // Play EAS attention tone.
-            // xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
-            // xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
+            // Read buzzer volume and play EAS attention tone.
+            if (read_buzzer_volume()) {
+                xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
+                xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
+            }
         }
         xSemaphoreGive(mutex);
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -2124,29 +2114,17 @@ void menu_down_btn_event(void *arg, void *usr_data) {
     }
 }
 
-void play_eas_tone_buzzer_1(void *arg) {
+void play_eas_tone_buzzer(void *arg) {
+    buzzer_task_args_t *args = (buzzer_task_args_t*) arg;
     while (true) {
         ulTaskNotifyTakeIndexed(0, pdTRUE, portMAX_DELAY);
-        ledc_set_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_0, BUZZER_DUTY);
-        ledc_update_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_0);
+
+        ledc_set_duty(args->speed_mode, args->channel, curr_buzzer_duty);
+        ledc_update_duty(args->speed_mode, args->channel);
         vTaskDelay(pdMS_TO_TICKS(EAS_TONE_DURATION_MS));
 
-        ledc_set_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_0, 0);
-        ledc_update_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_0);
-
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-}
-
-void play_eas_tone_buzzer_2(void *arg) {
-    while (true) {
-        ulTaskNotifyTakeIndexed(0, pdTRUE, portMAX_DELAY);
-        ledc_set_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_2, BUZZER_DUTY);
-        ledc_update_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_2);
-        vTaskDelay(pdMS_TO_TICKS(EAS_TONE_DURATION_MS));
-
-        ledc_set_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_2, 0);
-        ledc_update_duty(LEDC_HIGH_SPEED_MODE, LEDC_CHANNEL_2);
+        ledc_set_duty(args->speed_mode, args->channel, 0);
+        ledc_update_duty(args->speed_mode, args->channel);
 
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -2339,7 +2317,7 @@ void init_buzzers() {
     // Buzzer 1
     ledc_timer_config_t buzzer_1_config = {
         .speed_mode = LEDC_HIGH_SPEED_MODE,
-        .duty_resolution = LEDC_TIMER_10_BIT,
+        .duty_resolution = BUZZER_DUTY_RESOLUTION,
         .timer_num = LEDC_TIMER_0,
         .freq_hz = EAS_TONE_FREQ_1,
     };
@@ -2356,7 +2334,7 @@ void init_buzzers() {
     // Buzzer 2
     ledc_timer_config_t buzzer_2_config = {
         .speed_mode = LEDC_HIGH_SPEED_MODE,
-        .duty_resolution = LEDC_TIMER_10_BIT,
+        .duty_resolution = BUZZER_DUTY_RESOLUTION,
         .timer_num = LEDC_TIMER_1,
         .freq_hz = EAS_TONE_FREQ_2,
     };
@@ -2369,6 +2347,13 @@ void init_buzzers() {
     };
     ESP_ERROR_CHECK(ledc_timer_config(&buzzer_2_config));
     ESP_ERROR_CHECK(ledc_channel_config(&buzzer_2_channel));
+
+    adc_init_cfg.unit_id = ADC_UNIT_1;
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&adc_init_cfg, &adcl_handle));
+
+    adc_chan_cfg.bitwidth = ADC_BITWIDTH_12;
+    adc_chan_cfg.atten = ADC_ATTEN_DB_6;
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adcl_handle, ADC_CHANNEL_4, &adc_chan_cfg));
 }
 
 void init_clock() {
@@ -2418,7 +2403,7 @@ void app_main(void) {
     init_pins();
 
     // Initialize buzzers
-    // init_buzzers();
+    init_buzzers();
 
     // Create and initialize the display bus
     if (!init_display()) {
@@ -2490,17 +2475,27 @@ void app_main(void) {
     if ((result = xTaskCreate(get_time, "get_time", 4028, NULL, 7, &time_task_handle)) != pdPASS) {
         handle_init_error("Error creating get_time task.");
     }
-    if ((result = xTaskCreate(check_error_bits, "check_error_bits", 2048, NULL, 8, &error_bits_task_handle)) != pdPASS) {
+    if ((result = xTaskCreate(check_error_bits, "check_error_bits", 2048, NULL, 8, &error_bits_task_handle)) 
+            != pdPASS) {
         handle_init_error("Error creating check_error_bits task.");
     }
-    // if ((result = xTaskCreate(play_eas_tone_buzzer_1, "play_eas_tone_buzzer_1", 1024, NULL, 9, &eas_task_handle_1)) 
-    //         != pdPASS) {
-    //     handle_init_error("Error creating play_eas_tone_buzzer_1 task.");
-    // }
-    // if ((result = xTaskCreate(play_eas_tone_buzzer_2, "play_eas_tone_buzzer_2", 1024, NULL, 10, &eas_task_handle_2)) 
-    //         != pdPASS) {
-    //     handle_init_error("Error creating play_eas_tone_buzzer_2_task.");
-    // }
+
+    buzzer_task_args_t *buzzer_1_task_args = (buzzer_task_args_t*) heap_caps_calloc(1, sizeof(buzzer_task_args_t), 
+        MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
+    buzzer_1_task_args->channel = LEDC_CHANNEL_0;
+    buzzer_1_task_args->speed_mode = LEDC_HIGH_SPEED_MODE;
+    if ((result = xTaskCreate(play_eas_tone_buzzer, "play_eas_tone_buzzer_1", 2048, (void*) buzzer_1_task_args, 9, 
+            &eas_task_handle_1)) != pdPASS) {
+        handle_init_error("Error creating play_eas_tone_buzzer_1 task.");
+    }
+    buzzer_task_args_t *buzzer_2_task_args = (buzzer_task_args_t*) heap_caps_calloc(1, sizeof(buzzer_task_args_t), 
+        MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
+    buzzer_2_task_args->channel = LEDC_CHANNEL_2;
+    buzzer_2_task_args->speed_mode = LEDC_HIGH_SPEED_MODE;
+    if ((result = xTaskCreate(play_eas_tone_buzzer, "play_eas_tone_buzzer_2", 2048, (void*) buzzer_2_task_args, 10, 
+            &eas_task_handle_2)) != pdPASS) {
+        handle_init_error("Error creating play_eas_tone_buzzer_2_task.");
+    }
 
     // Trigger the initial data retrieval tasks
     curr_state = STATE_MAIN;
