@@ -382,6 +382,9 @@ const bool DEG_F = true;
 #define UPDATE_DISPLAY_DRAW_VIEW  UINT8_C(0x8)
 #define UPDATE_DISPLAY_DRAW_ALERT UINT8_C(0x10)
 
+// Bitmap image cache constants
+#define FILE_NAME_BUFFER_SIZE UINT16_C(64)
+
 // Pin constants
 const gpio_num_t PIN_MENU = (gpio_num_t) GPIO_NUM_14;
 const gpio_num_t PIN_MENU_UP = (gpio_num_t) GPIO_NUM_34;
@@ -469,8 +472,17 @@ typedef struct {
   char header_title[STATE_TITLE_BUFFER_SIZE];
 } update_display_ctx_t;
 
+typedef struct bitmap_image_cache_node {
+  uint16_t *bitmap;
+  char image_label[FILE_NAME_BUFFER_SIZE];
+  struct bitmap_image_cache_node *next_node;
+} bitmap_image_cache_node_t;
+
 // Global vars
 //*********************************************************************************************************************
+
+// Bitmap image cache
+bitmap_image_cache_node_t *bitmap_image_cache_root_node = NULL;
 
 // Buffer for HTTP response
 char http_response_buffer[HTTP_GET_RESPONSE_BUFFER_SIZE];
@@ -562,6 +574,10 @@ bool read_buzzer_volume();
 
 uint16_t *fs_get_image_data(const char *file_name, size_t size);
 void fs_add_image(const uint16_t *image_data, const char *file_name, unsigned int size);
+
+void bitmap_image_cache_add_node(const char *file_name, uint16_t *bitmap);
+
+uint16_t *get_image_data(const char *file_name, size_t size);
 
 //*********************************************************************************************************************
 

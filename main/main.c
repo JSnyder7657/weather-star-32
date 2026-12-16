@@ -80,9 +80,36 @@ uint16_t *fs_get_image_data(const char *file_name, size_t size) {
         return NULL;
     }
     fread(bitmap_buffer, sizeof(uint16_t), size, f);
+
+    bitmap_image_cache_add_node(file_name, bitmap_buffer);
+
     fclose(f);
 
     return bitmap_buffer;
+}
+
+void bitmap_image_cache_add_node(const char *file_name, uint16_t *bitmap) {
+    bitmap_image_cache_node_t *new_node = (bitmap_image_cache_node_t*) heap_caps_calloc(1, 
+        sizeof(bitmap_image_cache_node_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    new_node->bitmap = bitmap;
+    snprintf(new_node->image_label, FILE_NAME_BUFFER_SIZE, "%s", file_name);
+    new_node->next_node = NULL;
+
+    if (bitmap_image_cache_root_node == NULL) {
+        bitmap_image_cache_root_node = new_node;
+    } else {
+        new_node->next_node = bitmap_image_cache_root_node;
+        bitmap_image_cache_root_node = new_node;
+    }
+}
+
+uint16_t *get_image_data(const char *file_name, size_t size) {
+    bitmap_image_cache_node_t *temp_node = bitmap_image_cache_root_node;
+    while (temp_node != NULL) {
+        if (string_compare(file_name, temp_node->image_label, -1)) return temp_node->bitmap;
+        temp_node = temp_node->next_node;
+    }
+    return fs_get_image_data(file_name, size);
 }
 
 //*********************************************************************************************************************
@@ -228,7 +255,7 @@ void perform_menu_action() {
     update_display_ctx_t update_display_ctx = {0};
 	// Back (go back to the previous menu (parent node's parent))
 	if (string_compare(MENU_OPTION_BACK, curr_menu_node->data, 4)) {
-        menu_action_back();
+        menu_action_back();ESP_LOGI(TAG_INFO, "Adding image to cache ...");
     } else if (string_compare(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
         curr_view = VIEW_SI;
         update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_VIEW;
@@ -672,33 +699,28 @@ void draw_bitmap(const uint16_t *bitmap, int size, int x, int y, uint32_t scale)
 }
 
 void draw_low_arrow_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = fs_get_image_data(FILE_LOW_BIN, IMG_ARR_SIZE);
+    uint16_t *image_data = get_image_data(FILE_LOW_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
-    free(image_data);
 }
 
 void draw_high_arrow_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = fs_get_image_data(FILE_HIGH_BIN, IMG_ARR_SIZE);
+    uint16_t *image_data = get_image_data(FILE_HIGH_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
-    free(image_data);
 }
 
 void draw_dew_point_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = fs_get_image_data(FILE_DEWPOINT_BIN, 1024);
+    uint16_t *image_data = get_image_data(FILE_DEWPOINT_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
-    free(image_data);
 }
 
 void draw_logo_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = fs_get_image_data(FILE_LOGO_BIN, 1024);
+    uint16_t *image_data = get_image_data(FILE_LOGO_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
-    free(image_data);
 }
 
 void draw_noaa_logo_bitmap(int size, int x, int y, uint32_t scale) {
-    uint16_t *image_data = fs_get_image_data(FILE_NOAA_BIN, IMG_ARR_SIZE);
+    uint16_t *image_data = get_image_data(FILE_NOAA_BIN, IMG_ARR_SIZE);
     draw_bitmap(image_data, size, x, y, scale);
-    free(image_data);
 }
 
 void draw_ext_forecast_condition_bitmap(const char *condition, int16_t container_x_pos) {
@@ -740,59 +762,50 @@ void draw_condition_bitmap(const char *condition) {
 }
 
 void draw_condition_clear(int size, int x, int y, uint32_t scale, bool time_sensistive) {
-    uint16_t *bitmap = time_sensistive ? fs_get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) 
-        : fs_get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
+    uint16_t *bitmap = time_sensistive ? get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) 
+        : get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
     draw_bitmap(bitmap, size, x, y, scale);
-    free(bitmap);
 }
 
 void draw_condition_cloudy(int size, int x, int y, uint32_t scale) {
-    uint16_t *bitmap = fs_get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
+    uint16_t *bitmap = get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
     draw_bitmap(bitmap, size, x, y, scale);
     draw_bitmap(bitmap, size, x + 30, y - 20, scale);
     draw_bitmap(bitmap, size, x + 60, y - 5, scale);
-    free(bitmap);
 }
 
 void draw_condition_fog(int size, int x, int y, uint32_t scale) {
-    uint16_t *bitmap = fs_get_image_data(FILE_FOG_BIN, IMG_ARR_SIZE);
+    uint16_t *bitmap = get_image_data(FILE_FOG_BIN, IMG_ARR_SIZE);
     draw_bitmap(bitmap, size, x, y, scale);
-    free(bitmap);
 }
 
 void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale, bool time_sensitive) {
     ESP_LOGI(TAG_INFO, "Condition contains \"partly\"");
-    uint16_t *sun_bitmap = time_sensitive ? fs_get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) : 
-        fs_get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
-    uint16_t *cloud_bitmap = fs_get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
+    uint16_t *sun_bitmap = time_sensitive ? get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) : 
+        get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
+    uint16_t *cloud_bitmap = get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
     draw_bitmap(sun_bitmap, size, x, y, scale);
     draw_bitmap(cloud_bitmap, size, x - 20, y + 10, scale);
-    free(sun_bitmap);
-    free(cloud_bitmap);
 }
 
 void draw_condition_rain(int size, int x, int y, uint32_t scale) {
-    uint16_t *rain_bitmap = fs_get_image_data(FILE_RAIN_BIN, IMG_ARR_SIZE);
+    uint16_t *rain_bitmap = get_image_data(FILE_RAIN_BIN, IMG_ARR_SIZE);
     draw_bitmap(rain_bitmap, size, x, y, scale);
-    free(rain_bitmap);
 }
 
 void draw_condition_snow(int size, int x, int y, uint32_t scale) {
-    uint16_t *snow_bitmap = fs_get_image_data(FILE_SNOW_BIN, IMG_ARR_SIZE);
+    uint16_t *snow_bitmap = get_image_data(FILE_SNOW_BIN, IMG_ARR_SIZE);
     draw_bitmap(snow_bitmap, size, x, y, scale);
-    free(snow_bitmap);
 }
 
 void draw_condition_storm(int size, int x, int y, uint32_t scale) {
-    uint16_t *storm_bitmap = fs_get_image_data(FILE_STORM_BIN, IMG_ARR_SIZE);
+    uint16_t *storm_bitmap = get_image_data(FILE_STORM_BIN, IMG_ARR_SIZE);
     draw_bitmap(storm_bitmap, size, x, y, scale);
-    free(storm_bitmap);
 }
 
 void draw_condition_unknown(int size, int x, int y, uint32_t scale) {
-    uint16_t *unknown_bitmap = fs_get_image_data(FILE_UNKNOWN_BIN, IMG_ARR_SIZE);
+    uint16_t *unknown_bitmap = get_image_data(FILE_UNKNOWN_BIN, IMG_ARR_SIZE);
     draw_bitmap(unknown_bitmap, size, x, y, scale);
-    free(unknown_bitmap);
 }
 
 void draw_main_container() {
