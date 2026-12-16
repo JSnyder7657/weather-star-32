@@ -192,13 +192,20 @@ menu_node_t* menu_nodes_find_gp_node(menu_node_t *node, menu_node_t *grandparent
 
 void menu_action_exit() {
     // Return to the main state cc view and reset the main state cycle timer.
-    curr_state = STATE_MAIN;
     curr_parent_node = root_menu_node;
     curr_section_lead_node = root_menu_node->first_child;
     curr_menu_node = curr_section_lead_node;
     curr_menu_pos = 0;
     xTimerReset(main_view_cycle_timer, 0);
-    xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+    
+    curr_state = STATE_MAIN;
+    curr_view = main_state_list.curr_node->view;
+    update_display_ctx_t update_display_ctx = {
+        .actions = UPDATE_DISPLAY_CLEAR_SCREEN | UPDATE_DISPLAY_DRAW_HEADER | UPDATE_DISPLAY_DRAW_DATE_TIME | 
+            UPDATE_DISPLAY_DRAW_VIEW
+    };
+    snprintf(update_display_ctx.header_title, STATE_TITLE_BUFFER_SIZE, "%s", main_state_list.curr_node->view_title);
+    xQueueSend(update_display_queue, &update_display_ctx, 0);
 }
 
 void menu_action_back() {
@@ -207,25 +214,28 @@ void menu_action_back() {
 	    curr_section_lead_node = curr_parent_node->first_child;
 		curr_menu_node = curr_section_lead_node;
 		curr_menu_pos = 0;
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+
+        update_display_ctx_t update_display_ctx = {
+            .actions = UPDATE_DISPLAY_DRAW_VIEW
+        };
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
 	} else {
         menu_action_exit();
     }
 }
 
 void perform_menu_action() {
+    update_display_ctx_t update_display_ctx = {0};
 	// Back (go back to the previous menu (parent node's parent))
 	if (string_compare(MENU_OPTION_BACK, curr_menu_node->data, 4)) {
         menu_action_back();
     } else if (string_compare(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
-        curr_state = STATE_SI;
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        curr_view = VIEW_SI;
+        update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_VIEW;
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
 	} else if (string_compare(MENU_OPTION_CLEAR_ERROR_CODE, curr_menu_node->data, -1)) {
         error_bits = 0x00;
         xTaskNotifyGiveIndexed(error_bits_task_handle, 0);
-    } else if (string_compare(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
-        curr_state = STATE_SI;
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
     } else if (string_compare(MENU_OPTION_UPDATE_CC, curr_menu_node->data, -1)) {
         xTaskNotifyGiveIndexed(cc_task_handle, 0);
         xTimerReset(cc_refresh_timer, 0);
@@ -269,8 +279,9 @@ void perform_menu_action() {
         alerts_add_test_alert(MENU_OPTION_TORNADO_WATCH, JSON_MODERATE);
         menu_action_exit();
     } else if (string_compare(MENU_OPTION_WRAPPED_TEXT, curr_menu_node->data, -1)) {
-        curr_state = STATE_WRAPPED_TEXT;
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        curr_view = VIEW_WRAPPED_TEXT;
+        update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_VIEW;
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
     }
 }
 
@@ -324,12 +335,14 @@ esp_err_t http_event_handler(esp_http_client_event_t *evt) {
 
 //*********************************************************************************************************************
 
-void main_states_add(const uint8_t state, const char *local_forecast, ext_forecast_node_t *ext_forecasts_root_node) {
+void main_states_add(const uint8_t view, const char *local_forecast, ext_forecast_node_t *ext_forecasts_root_node, 
+        char *view_title) {
     main_state_node_t *new_node = (main_state_node_t *) heap_caps_calloc(1, sizeof(main_state_node_t), 
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    new_node->state = state;
+    new_node->view = view;
     new_node->ext_forecasts_root_node = ext_forecasts_root_node;
     snprintf(new_node->local_forecast, LOCAL_FORECAST_BUFFER_SIZE, "%s", local_forecast);
+    snprintf(new_node->view_title, STATE_TITLE_BUFFER_SIZE, "%s", view_title);
     
     if (main_state_list.root_node->next_node == NULL) {
         main_state_list.root_node->next_node = new_node;
@@ -597,6 +610,8 @@ void draw_alert(alert_node_t *alert) {
 }
 
 void draw_date_time() {
+    dgx_fill_rectangle(tft, DATE_X_POS, HEADER_RECT_Y_POS, HEADER_RECT_W, HEADER_RECT_H, DGX_NAVY(dgx_rgb_to_16));
+
     dgx_font_context_t font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 2);
     draw_string(date, DATE_X_POS, DATE_Y_POS, font_context, NULL);
     draw_string(time_, TIME_X_POS, TIME_Y_POS, font_context, NULL);
@@ -840,6 +855,11 @@ bool alerts_add_test_alert(const char *event, const char *severity) {
         xTaskNotifyGiveIndexed(eas_task_handle_1, 0);
         xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
     }
+
+    update_display_ctx_t update_display_ctx = {
+        .actions = UPDATE_DISPLAY_DRAW_ALERT
+    };
+    xQueueSend(update_display_queue, &update_display_ctx, 0);
 
     return success;
 }
@@ -1512,7 +1532,8 @@ bool update_forecasts() {
         // If this is the first period, grab the forecast and add a main state node.
         if (i == 0) {
             cjson_array_obj_item = cJSON_GetObjectItem(cjson_array_item, JSON_DETAILED_FORECAST);
-            main_states_add(STATE_MAIN_LOCAL_FORECAST, cJSON_GetStringValue(cjson_array_obj_item), NULL);
+            main_states_add(VIEW_LOCAL_FORECAST, cJSON_GetStringValue(cjson_array_obj_item), NULL, 
+                STATE_TITLE_LOCAL_FORECAST);
         }
 
         // Get the day. If it's "Tonight," then we need to grab the temperature, add it to the current condition's
@@ -1589,7 +1610,7 @@ bool update_forecasts() {
         // Add a forecast main state node every MAX_EF_COUNT_PER_MAIN_STATE forecasts or if we were only able to 
         // retrieve 1.
         if (++itr_count == MAX_EF_COUNT_PER_MAIN_STATE || count == 1) {
-            main_states_add(STATE_MAIN_FORECAST, NULL, ext_forecasts_root_node);
+            main_states_add(VIEW_FORECAST, NULL, ext_forecasts_root_node, STATE_TITLE_EXT_FORECAST);
             ext_forecasts_root_node = NULL;
             itr_count = 0;
         }
@@ -1664,9 +1685,11 @@ void update_menu(bool menu, bool menu_up, bool menu_down) {
 			}				
 			curr_section_lead_node = temp_node;
 			curr_menu_pos = starting_index;
-            ESP_LOGI(TAG_INFO, "curr_section_lead_node: %s", curr_section_lead_node->data);
 		}
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        update_display_ctx_t update_display_ctx = {
+            .actions = UPDATE_DISPLAY_DRAW_VIEW
+        };
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
 	} else if (menu_down && (curr_menu_node->next_sibling != NULL)) {
 		curr_menu_node = curr_menu_node->next_sibling;
 		curr_menu_pos++;
@@ -1674,14 +1697,20 @@ void update_menu(bool menu, bool menu_up, bool menu_down) {
 			curr_section_lead_node = curr_menu_node;
             curr_menu_pos = 0;
 		}
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        update_display_ctx_t update_display_ctx = {
+            .actions = UPDATE_DISPLAY_DRAW_VIEW
+        };
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
 	} else if (menu) {
 		if (curr_menu_node->first_child != NULL) {
 			curr_parent_node = curr_menu_node;
 			curr_menu_node = curr_menu_node->first_child;
 			curr_section_lead_node = curr_menu_node;
 			curr_menu_pos = 0;
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+            update_display_ctx_t update_display_ctx = {
+                .actions = UPDATE_DISPLAY_DRAW_VIEW
+            };
+            xQueueSend(update_display_queue, &update_display_ctx, 0);
 		} else {
 			perform_menu_action();
 		}
@@ -1697,26 +1726,17 @@ void update_curr_alert() {
         alert_list.curr_node = alert_list.root_node;
     }
     
-    xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+    update_display_ctx_t update_display_ctx = {
+        .actions = UPDATE_DISPLAY_DRAW_ALERT
+    };
+    xQueueSend(update_display_queue, &update_display_ctx, 0);
 }
 
 //*********************************************************************************************************************
 
 void draw_cc_view() {
-    // Clear the screen.
-    clear_screen();
-
-    // Draw the header rectangle
-    draw_header_rect();
-
-    // Draw the header text
-    draw_header_string(HEADER_CURR_CONDITIONS);
-
     // Draw container rectangle
     draw_main_container();
-
-    // Write the date and time.
-    draw_date_time();
 
     // Build contexts.
     dgx_font_context_t small_font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 2);
@@ -1730,6 +1750,10 @@ void draw_cc_view() {
     draw_string_context_t value_context = {
         .bound_w = MAIN_CONTAINER_W - 10,
         .draw_mode = FORMAT_ALIGN_RIGHT
+    };
+    draw_string_context_t desc_context = {
+        .bound_w = MAIN_CONTAINER_W - 10,
+        .draw_mode = FORMAT_WRAPPED
     };
 
     // Write the temperature.
@@ -1771,8 +1795,8 @@ void draw_cc_view() {
     draw_string(stat_buff, CC_DESC_X_POS, CC_WIND_Y_POS, small_font_context, &temperature_context);
 
     // Write the current description.
-    draw_string(main_state_list.root_node->cc.desc, CC_DESC_X_POS, CC_DESC_Y_POS, large_font_context, 
-        &temperature_context);
+    draw_string(main_state_list.root_node->cc.desc, MAIN_CONTAINER_X_POS + 10, CC_DESC_Y_POS, large_font_context, 
+        &desc_context);
 
     // Determine what condition to draw based on the description.
     draw_condition_bitmap(main_state_list.root_node->cc.desc);
@@ -1781,21 +1805,6 @@ void draw_cc_view() {
 }
 
 void draw_local_forecast_view() {
-    // Clear the screen.
-    clear_screen();
-
-    // Draw the header rectangle
-    draw_header_rect();
-
-    // Draw the header text
-    draw_header_string(HEADER_LOCAL_FORECAST);
-    
-    // Draw the NOAA logo. 
-    draw_noaa_logo_bitmap(CC_CONDITION_IMG_SIZE, NOAA_LOGO_IMG_X_POS, NOAA_LOGO_IMG_Y_POS, 1);
-
-    // Write the date and time.
-    draw_date_time();
-
     // Draw the container.
     draw_main_container();
 
@@ -1810,18 +1819,6 @@ void draw_local_forecast_view() {
 }
 
 void draw_ext_forecast_view() {
-    // Clear the screen.
-    clear_screen();
-
-    // Draw the header rectangle
-    draw_header_rect();
-
-    // Draw the header text
-    draw_header_string(HEADER_EXT_FORECAST);
-
-    // Write the date and time.
-    draw_date_time();
-
     // Draw the forecast data.
     dgx_font_context_t hi_lo_font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
     dgx_font_context_t hi_label_font_context = build_font_context(DGX_YELLOW(dgx_rgb_to_16), EF_TEMP_FONT_SCALE);
@@ -1885,15 +1882,6 @@ void draw_ext_forecast_view() {
 }
 
 void draw_menu_view() {
-    // Always clear the screen before writing the menu
-	clear_screen();
-
-    // Draw the header rect.
-    draw_header_rect();
-
-	// Display menu header text
-    draw_header_string(root_menu_node->data);
-
     // Draw the container.
     draw_main_container();
 
@@ -1930,15 +1918,6 @@ void draw_menu_view() {
 }
 
 void draw_si_view() {
-    // Always clear the screen before drawing system info.
-    clear_screen();
-
-    // Draw header container
-    draw_header_rect();
-
-    // Draw header text
-    draw_header_string(MENU_OPTION_SYSTEM_INFO); 
-
     // Draw container.
     draw_main_container();
 
@@ -1998,10 +1977,14 @@ void http_get_curr_conditions(void *arg) {
             semaphore_taken = xSemaphoreTake(mutex, 0);
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        if (update_curr_conditions() && curr_state == STATE_MAIN && main_state_list.curr_node->state == STATE_MAIN_CC) {
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
-        }
+        bool result = update_curr_conditions();
         xSemaphoreGive(mutex);
+        if (result && curr_state == STATE_MAIN && curr_view == VIEW_CC) {
+            update_display_ctx_t update_display_ctx = {
+                .actions = UPDATE_DISPLAY_DRAW_VIEW
+            };
+            xQueueSend(update_display_queue, &update_display_ctx, 0);
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -2014,10 +1997,15 @@ void http_get_forecast(void *arg) {
             semaphore_taken = xSemaphoreTake(mutex, 0);
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        if (update_forecasts() && curr_state == STATE_MAIN) {
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
-        }
+        bool result = update_forecasts();
         xSemaphoreGive(mutex);
+        if (result && curr_state == STATE_MAIN && 
+            (curr_view == VIEW_FORECAST || curr_view == VIEW_LOCAL_FORECAST)) {
+            update_display_ctx_t update_display_ctx = {
+                .actions = UPDATE_DISPLAY_DRAW_VIEW
+            };
+            xQueueSend(update_display_queue, &update_display_ctx, 0);
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -2030,10 +2018,16 @@ void http_get_alerts(void *arg) {
             semaphore_taken = xSemaphoreTake(mutex, 0);
             vTaskDelay(pdMS_TO_TICKS(10));
         }
-        if (update_alerts()) {
+        bool result = update_alerts();
+        xSemaphoreGive(mutex);
+        if (result) {
             // Reset the alert cycle timer so that we can see the new alert(s).
             xTimerReset(alert_cycle_timer, 0);
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+
+            update_display_ctx_t update_display_ctx = {
+                .actions = UPDATE_DISPLAY_DRAW_ALERT
+            };
+            xQueueSend(update_display_queue, &update_display_ctx, 0);
             
             // Read buzzer volume and play EAS attention tone.
             if (read_buzzer_volume()) {
@@ -2041,7 +2035,6 @@ void http_get_alerts(void *arg) {
                 xTaskNotifyGiveIndexed(eas_task_handle_2, 0);
             }
         }
-        xSemaphoreGive(mutex);
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -2049,8 +2042,12 @@ void http_get_alerts(void *arg) {
 void get_time(void *arg) {
     while (true) {
         ulTaskNotifyTakeIndexed(0, pdTRUE, portMAX_DELAY);
-        if (update_time() && curr_state == STATE_MAIN) {
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        bool result = update_time();
+        if (result && curr_state == STATE_MAIN) {
+            update_display_ctx_t update_display_ctx = {
+                .actions = UPDATE_DISPLAY_DRAW_DATE_TIME
+            };
+            xQueueSend(update_display_queue, &update_display_ctx, 0);
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -2065,25 +2062,37 @@ void check_error_bits(void *arg) {
 }
 
 void check_and_update_display(void *arg) {
+    update_display_ctx_t update_display_ctx;
     while (true) {
-        ulTaskNotifyTakeIndexed(0, pdTRUE, portMAX_DELAY);
-        if (curr_state == STATE_MAIN) {
-            if (main_state_list.curr_node->state == STATE_MAIN_CC) {
-                draw_cc_view();
-            } else if (main_state_list.curr_node->state == STATE_MAIN_LOCAL_FORECAST) {
-                draw_local_forecast_view();
-            } else if (main_state_list.curr_node->state == STATE_MAIN_FORECAST) {
-                draw_ext_forecast_view();
-            }
-        } else if (curr_state == STATE_MENU) {
-            draw_menu_view();
-        } else if (curr_state == STATE_SI) {
-            draw_si_view();
-        } else if (curr_state == STATE_WRAPPED_TEXT) {
-            draw_test_wrapped_text_view();
+        xQueueReceive(update_display_queue, &update_display_ctx, portMAX_DELAY);    // Will halt until data is received.
+
+        // Draw the items specified in the ctx to the screen.
+        if (update_display_ctx.actions & UPDATE_DISPLAY_CLEAR_SCREEN) clear_screen();
+        if (update_display_ctx.actions & UPDATE_DISPLAY_DRAW_HEADER) {
+            draw_header_rect();
+            if (strlen(update_display_ctx.header_title) > 0) draw_header_string(update_display_ctx.header_title);
         }
-        if (alert_list.curr_node != NULL) {
-            draw_curr_alert();  // We always want to show alerts on top of whatever screen we're on.
+        if (update_display_ctx.actions & UPDATE_DISPLAY_DRAW_DATE_TIME) draw_date_time();
+        if (update_display_ctx.actions & UPDATE_DISPLAY_DRAW_ALERT || alert_list.curr_node != NULL) draw_curr_alert();
+
+        if (update_display_ctx.actions & UPDATE_DISPLAY_DRAW_VIEW) {
+            if (curr_state == STATE_MAIN) {
+                if (curr_view == VIEW_CC) {
+                    draw_cc_view();
+                } else if (curr_view == VIEW_LOCAL_FORECAST) {
+                    draw_local_forecast_view();
+                } else if (curr_view == VIEW_FORECAST) {
+                    draw_ext_forecast_view();
+                }
+            } else if (curr_state == STATE_MENU) {
+                if (curr_view == VIEW_MENU) {
+                    draw_menu_view();
+                } else if (curr_view == VIEW_SI) {
+                    draw_si_view();
+                } else if (curr_view == VIEW_WRAPPED_TEXT) {
+                    draw_test_wrapped_text_view();
+                }
+            }
         }
         
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -2091,11 +2100,16 @@ void check_and_update_display(void *arg) {
 }
 
 void menu_btn_event(void *arg, void *usr_data) {
-    if (curr_state == STATE_MENU) {
+    if (curr_state == STATE_MENU && curr_view == VIEW_MENU) {
         update_menu(true, false, false);
-    } else if (curr_state == STATE_SI || curr_state == STATE_WRAPPED_TEXT || curr_state == STATE_MAIN) {
+    } else if (curr_view == VIEW_SI || curr_view == VIEW_WRAPPED_TEXT || curr_state == STATE_MAIN) {
         curr_state = STATE_MENU;
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        curr_view = VIEW_MENU;
+        update_display_ctx_t update_display_ctx = {
+            .actions = UPDATE_DISPLAY_CLEAR_SCREEN | UPDATE_DISPLAY_DRAW_HEADER | UPDATE_DISPLAY_DRAW_VIEW,
+            .header_title = STATE_TITLE_MENU
+        };
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
     }
 }
 
@@ -2138,7 +2152,10 @@ void cycle_alerts(void *arg) {
             if (alert_list.curr_node == NULL) {
                 alert_list.curr_node = alert_list.root_node;
             }
-            xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+            update_display_ctx_t update_display_ctx = {
+                .actions = UPDATE_DISPLAY_DRAW_ALERT
+            };
+            xQueueSend(update_display_queue, &update_display_ctx, 0);
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -2147,8 +2164,32 @@ void cycle_alerts(void *arg) {
 void cycle_main_states(void *arg) {
     while (true) {
         ulTaskNotifyTakeIndexed(0, pdTRUE, portMAX_DELAY);
+        if (curr_state != STATE_MAIN) {
+            continue;
+        }
+        uint8_t prev_view = main_state_list.curr_node->view;
         main_state_list.curr_node = main_state_list.curr_node->next_node;
-        xTaskNotifyGiveIndexed(refresh_display_task_handle, 0);
+        curr_view = main_state_list.curr_node->view;
+        bool view_changed = prev_view != main_state_list.curr_node->view;
+
+        if (main_state_list.curr_node == NULL) main_state_list.curr_node = main_state_list.root_node;
+    
+        update_display_ctx_t update_display_ctx = {0};
+        if (prev_view == VIEW_LOCAL_FORECAST) {
+            update_display_ctx.actions |= UPDATE_DISPLAY_CLEAR_SCREEN | UPDATE_DISPLAY_DRAW_DATE_TIME | 
+                UPDATE_DISPLAY_DRAW_HEADER | UPDATE_DISPLAY_DRAW_VIEW;
+        }
+        if (view_changed) {
+            update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_HEADER | UPDATE_DISPLAY_DRAW_VIEW;
+            snprintf(update_display_ctx.header_title, STATE_TITLE_BUFFER_SIZE, "%s", 
+                main_state_list.curr_node->view_title);
+        } else if (prev_view == VIEW_FORECAST && curr_view == VIEW_FORECAST) {
+            update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_VIEW;
+        }
+            
+        // Send data to update display task.
+        xQueueSend(update_display_queue, &update_display_ctx, 0);
+
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -2255,10 +2296,10 @@ void init_pins() {
 
 bool init_display() {
     spi_bus_config_t bus_cfg = {
-        .mosi_io_num = (gpio_num_t) GPIO_NUM_23,  // replace with your wiring
+        .mosi_io_num = (gpio_num_t) GPIO_NUM_23,
         .sclk_io_num = (gpio_num_t) GPIO_NUM_18,
         .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
+        .quadhd_io_num = -1
     };
     ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &bus_cfg, SPI_DMA_CH_AUTO));
     
@@ -2384,8 +2425,9 @@ void init_main_states() {
     cc_info_t cc = {0};
     cc_node->cc = cc;
     cc_node->ext_forecasts_root_node = NULL;
-    cc_node->next_node = NULL;
-    cc_node->state = STATE_MAIN_CC;
+    cc_node->next_node = cc_node;
+    cc_node->view = VIEW_CC;
+    snprintf(cc_node->view_title, STATE_TITLE_BUFFER_SIZE, "%s", STATE_TITLE_CURRENT_CONDITIONS);
 
     main_state_list.root_node = cc_node;
     main_state_list.curr_node = main_state_list.root_node;
@@ -2406,9 +2448,7 @@ void app_main(void) {
     init_buzzers();
 
     // Create and initialize the display bus
-    if (!init_display()) {
-        handle_init_error("Failed to initialize display.");
-    }
+    if (!init_display()) handle_init_error("Failed to initialize display.");
 
     // Init alert struct
     alert_list.root_node = NULL;
@@ -2418,8 +2458,9 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    // Initialize network connection
     dgx_font_context_t font_context = build_font_context(DGX_WHITE(dgx_rgb_to_16), 2);
+    
+    // Initialize network connection
     draw_string("Establishing network connection ...", 0, 20, font_context, NULL);
     ESP_ERROR_CHECK(example_connect());
 
@@ -2448,7 +2489,18 @@ void app_main(void) {
     // Create mutex for HTTP response buffer.
     mutex = xSemaphoreCreateMutex();
 
+    // Initialize the update display queue.
+    update_display_queue = xQueueCreate(8, sizeof(update_display_ctx_t));
+
+    // Retrieve initial data.
+    draw_string("Retrieving initial data ...", 0, 200, font_context, NULL);
+    update_alerts();
+    update_time();
+    update_curr_conditions();
+    update_forecasts();
+
     // Create tasks.
+    draw_string("Initializing tasks ...", 0, 230, font_context, NULL);
     BaseType_t result;
     if ((result = xTaskCreate(http_get_alerts, "http_get_alerts", 16384, NULL, 1, &alert_task_handle)) != pdPASS) {
         handle_init_error("Error creating http_get_alerts task.");
@@ -2464,8 +2516,8 @@ void app_main(void) {
     if ((result = xTaskCreate(cycle_alerts, "cycle_alerts", 4028, NULL, 4, &cycle_alert_task_handler)) != pdPASS) {
         handle_init_error("Error creating cycle_alerts task.");
     }
-    if ((result = xTaskCreate(cycle_main_states, "cycle_main_states", 4028, NULL, 5, 
-            &cycle_main_state_task_handle)) != pdPASS) {
+    if ((result = xTaskCreate(cycle_main_states, "cycle_main_states", 16384, NULL, 5, &cycle_main_state_task_handle)) 
+            != pdPASS) {
         handle_init_error("Error creating cycle_main_states task.");
     }
     if ((result = xTaskCreate(check_and_update_display, "check_and_update_display", 16384, NULL, 6, 
@@ -2497,55 +2549,49 @@ void app_main(void) {
         handle_init_error("Error creating play_eas_tone_buzzer_2_task.");
     }
 
-    // Trigger the initial data retrieval tasks
-    curr_state = STATE_MAIN;
-
-    xTaskNotifyGiveIndexed(cc_task_handle, 0);
-    xTaskNotifyGiveIndexed(forecast_task_handle, 0);
-    xTaskNotifyGiveIndexed(alert_task_handle, 0);
-    xTaskNotifyGiveIndexed(time_task_handle, 0);
-
     // Create timers.
+    draw_string("Initializing timers ...", 0, 230, font_context, NULL);
     alert_cycle_timer = xTimerCreate("alert-cycle-timer", pdMS_TO_TICKS(ALERT_CYCLE_MS), pdTRUE, (void*) 0, 
         alert_cycle_timer_callback);
-    if (alert_cycle_timer == NULL) {
-        handle_init_error("Error creating alert-cycle-timer timer.");
-    } else {
-        xTimerStart(alert_cycle_timer, 0);
-    }
+    if (alert_cycle_timer == NULL) handle_init_error("Error creating alert-cycle-timer timer.");
+
     main_view_cycle_timer = xTimerCreate("main-view-cycle-timer", pdMS_TO_TICKS(MAIN_STATE_CYCLE_MS), pdTRUE, (void*) 1, 
         main_view_cycle_timer_callback);
-    if (main_view_cycle_timer == NULL) {
-        handle_init_error("Error creating main_view-cycle-timer timer.");
-    } else {
-        xTimerStart(main_view_cycle_timer, 0);
-    }
+    if (main_view_cycle_timer == NULL) handle_init_error("Error creating main_view-cycle-timer timer.");
+
     cc_refresh_timer = xTimerCreate("cc-refresh-timer", pdMS_TO_TICKS(CURR_CONDITIONS_REFRESH_TIME_MS), pdTRUE, 
         (void*) 2, cc_refresh_timer_callback);
-    if (cc_refresh_timer == NULL) {
-        handle_init_error("Error creating cc-refresh-timer timer.");    
-    } else {
-        xTimerStart(cc_refresh_timer, 0);
-    }
+    if (cc_refresh_timer == NULL) handle_init_error("Error creating cc-refresh-timer timer.");    
+
     forecast_refresh_timer = xTimerCreate("forecast-refresh-timer", pdMS_TO_TICKS(FORECAST_REFRESH_TIME_MS), pdTRUE, 
         (void*) 3, forecast_refresh_timer_callback);
-    if (forecast_refresh_timer == NULL) {
-        handle_init_error("Error creating forecast-refresh-timer timer.");
-    } else {
-        xTimerStart(forecast_refresh_timer, 0);
-    }
+    if (forecast_refresh_timer == NULL) handle_init_error("Error creating forecast-refresh-timer timer.");
+
     alert_refresh_timer = xTimerCreate("alert-refresh-timer", pdMS_TO_TICKS(ALERTS_TIME_REFRESH_MS), pdTRUE, (void*) 4,
         alert_refresh_timer_callback);
-    if (alert_refresh_timer == NULL) {
-        handle_init_error("Error creating alert-refresh-timer timer.");
-    } else {
-        xTimerStart(alert_refresh_timer, 0);
-    }
+    if (alert_refresh_timer == NULL) handle_init_error("Error creating alert-refresh-timer timer.");
+
     time_refresh_timer = xTimerCreate("time-refresh-timer", pdMS_TO_TICKS(TIME_REFRESH_TIME_MS), pdTRUE, (void*) 5,
         time_refresh_timer_callback);
-    if (time_refresh_timer == NULL) {
-        handle_init_error("Error creating time-refresh-timer timer.");
-    } else {
-        xTimerStart(time_refresh_timer, 0);
-    }
+    if (time_refresh_timer == NULL) handle_init_error("Error creating time-refresh-timer timer.");
+
+    // Set the current state and clear the screen.
+    curr_state = STATE_MAIN;
+    curr_view = VIEW_CC;
+
+    // Draw the current conditions view to start.
+    update_display_ctx_t update_display_ctx = {
+        .actions = UPDATE_DISPLAY_CLEAR_SCREEN | UPDATE_DISPLAY_DRAW_DATE_TIME | UPDATE_DISPLAY_DRAW_HEADER | 
+            UPDATE_DISPLAY_DRAW_VIEW,
+        .header_title = STATE_TITLE_CURRENT_CONDITIONS
+    };    
+    xQueueSend(update_display_queue, &update_display_ctx, 0);
+
+    // Start all the timers
+    xTimerStart(alert_cycle_timer, 0);
+    xTimerStart(main_view_cycle_timer, 0);
+    xTimerStart(cc_refresh_timer, 0);
+    xTimerStart(forecast_refresh_timer, 0);
+    xTimerStart(alert_refresh_timer, 0);
+    xTimerStart(time_refresh_timer, 0);
 }

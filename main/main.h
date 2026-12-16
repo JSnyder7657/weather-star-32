@@ -32,6 +32,7 @@
 #include "esp_flash.h"
 #include "esp_adc/adc_oneshot.h"
 #include "protocol_examples_common.h"
+#include "freertos/queue.h"
 
 // Constants
 //*********************************************************************************************************************
@@ -109,15 +110,17 @@
 
 #define MENU_PRESS_MENU_BTN_TO_EXIT_VIEW  "Press 'Menu' button to exit view"
 
-// State constants
+// State and view constants
 #define STATE_INIT  UINT8_C(0)
 #define STATE_MAIN  UINT8_C(1)
-#define STATE_MAIN_CC  UINT8_C(2)
-#define STATE_MAIN_FORECAST UINT8_C(3)
-#define STATE_MAIN_LOCAL_FORECAST UINT8_C(4)
-#define STATE_MENU  UINT8_C(5)
-#define STATE_SI  UINT8_C(6)
-#define STATE_WRAPPED_TEXT  UINT8_C(7)
+#define STATE_MENU  UINT8_C(2)
+
+#define VIEW_CC  UINT8_C(0)
+#define VIEW_FORECAST UINT8_C(1)
+#define VIEW_LOCAL_FORECAST UINT8_C(2)
+#define VIEW_SI UINT8_C(3)
+#define VIEW_WRAPPED_TEXT UINT8_C(4)
+#define VIEW_MENU UINT8_C(5)
 
 // Current condition string constants
 #define CC_CLEAR    "Clear"
@@ -203,6 +206,12 @@ const ledc_timer_bit_t BUZZER_DUTY_RESOLUTION = LEDC_TIMER_16_BIT;
 #define TEXT_SIZE   UINT8_C(2)
 #define SHADOW_OFFSET INT8_C(3)
 
+#define STATE_TITLE_BUFFER_SIZE UINT8_C(32)
+#define STATE_TITLE_CURRENT_CONDITIONS  "Current Conditions"
+#define STATE_TITLE_LOCAL_FORECAST  "Local Forecast"
+#define STATE_TITLE_EXT_FORECAST  "Extended Forecast"
+#define STATE_TITLE_MENU  "Menu"
+
 #define HEADER_RECT_X_POS INT8_C(0)
 #define HEADER_RECT_Y_POS INT8_C(10)
 #define HEADER_RECT_W INT16_C(370)
@@ -270,7 +279,7 @@ const ledc_timer_bit_t BUZZER_DUTY_RESOLUTION = LEDC_TIMER_16_BIT;
 #define CC_VISIBILITY_Y_POS INT16_C(215)
 
 #define CC_DESC_X_POS INT8_C(10)
-#define CC_DESC_Y_POS INT16_C(260)
+#define CC_DESC_Y_POS INT16_C(230)
 
 #define CC_CEILING_Y_POS  INT8_C(185)
 
@@ -366,6 +375,13 @@ const bool DEG_F = true;
 #define FORMAT_ALIGN_CENTER UINT8_C(0x02)
 #define FORMAT_ALIGN_RIGHT  UINT8_C(0x04)
 
+// Update display context constants
+#define UPDATE_DISPLAY_CLEAR_SCREEN UINT8_C(0x1)
+#define UPDATE_DISPLAY_DRAW_HEADER  UINT8_C(0x2)
+#define UPDATE_DISPLAY_DRAW_DATE_TIME UINT8_C(0x4)
+#define UPDATE_DISPLAY_DRAW_VIEW  UINT8_C(0x8)
+#define UPDATE_DISPLAY_DRAW_ALERT UINT8_C(0x10)
+
 // Pin constants
 const gpio_num_t PIN_MENU = (gpio_num_t) GPIO_NUM_14;
 const gpio_num_t PIN_MENU_UP = (gpio_num_t) GPIO_NUM_34;
@@ -415,8 +431,8 @@ typedef struct {
 } cc_info_t;
 
 typedef struct main_state_node {
-  uint8_t state;
-  char local_forecast[LOCAL_FORECAST_BUFFER_SIZE];
+  uint8_t view;
+  char local_forecast[LOCAL_FORECAST_BUFFER_SIZE], view_title[STATE_TITLE_BUFFER_SIZE];
   struct main_state_node *next_node;
   cc_info_t cc;
   ext_forecast_node_t *ext_forecasts_root_node; // 3 ext forecasts per main state
@@ -425,6 +441,7 @@ typedef struct main_state_node {
 typedef struct {
   main_state_node_t *root_node;
   main_state_node_t *curr_node;
+  uint8_t prev_state;
 } main_state_list_t;
 
 typedef struct {
@@ -446,6 +463,11 @@ typedef struct {
   ledc_mode_t speed_mode;
   ledc_channel_t channel;
 } buzzer_task_args_t;
+
+typedef struct {
+  uint8_t actions;
+  char header_title[STATE_TITLE_BUFFER_SIZE];
+} update_display_ctx_t;
 
 // Global vars
 //*********************************************************************************************************************
@@ -478,7 +500,7 @@ char temperature_char = 'C';
 alert_list_t alert_list;
 
 // Menu variables
-uint8_t curr_state = STATE_INIT;
+uint8_t curr_state, curr_view;
 int8_t curr_menu_pos = 0;
 
 // State and menu variables
@@ -498,6 +520,9 @@ shiftregister_config_t reg_config = {
 
 // Mutex
 SemaphoreHandle_t mutex;
+
+// Queues
+QueueHandle_t update_display_queue;
 
 // Task handles
 TaskHandle_t forecast_task_handle, cc_task_handle, alert_task_handle, cycle_alert_task_handler, 
@@ -556,6 +581,10 @@ time_t get_utc_time_t_from_str(const char *datetime_str, const char *format);
 
 int divide_round_up(int a, int b);
 
+void set_curr_state_title(char *new_curr_title);
+void set_curr_ui_state(uint8_t new_curr_state);
+void set_curr_mode_state(uint8_t new_curr_state);
+
 //*********************************************************************************************************************
 
 menu_node_t* menu_nodes_find_gp_node(menu_node_t *node, menu_node_t *grandparent_node);
@@ -570,7 +599,8 @@ esp_err_t http_event_handler(esp_http_client_event_t *evt);
 
 //*********************************************************************************************************************
 
-void main_states_add(const uint8_t state, const char *local_forecast, ext_forecast_node_t *forecasts_root_node);
+void main_states_add(const uint8_t view, const char *local_forecast, ext_forecast_node_t *forecasts_root_node, 
+  char *view_title);
 void main_states_remove_forecast();
 
 //*********************************************************************************************************************
@@ -614,6 +644,8 @@ void draw_condition_unknown(int size, int x, int y, uint32_t scale);
 
 void draw_main_container();
 void draw_ext_forecast_container(int x, int y);
+
+void draw_for_new_state();
 
 void clear_screen();
 
