@@ -235,7 +235,7 @@ void menu_action_exit() {
     xQueueSend(update_display_queue, &update_display_ctx, 0);
 }
 
-void menu_action_back() {
+void menu_action_back(void *arg) {
     curr_parent_node = menu_nodes_find_gp_node(root_menu_node, NULL);
 	if (curr_parent_node != NULL) {
 	    curr_section_lead_node = curr_parent_node->first_child;
@@ -251,73 +251,68 @@ void menu_action_back() {
     }
 }
 
+void menu_action_set_cc(void *arg) {
+    char *arg_str = (char*) arg;
+    memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
+    snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", arg_str);
+    menu_action_exit();
+}
+
+void menu_action_add_test_alert(void *arg) {
+    test_alert_ctx_t *alert = (test_alert_ctx_t*) arg;
+    alerts_add_test_alert(alert->event, alert->severity);
+    menu_action_exit();
+}
+
+void menu_action_view_si(void *arg) {
+    curr_view = VIEW_SI;
+    update_display_ctx_t update_display_ctx ={
+        .actions = UPDATE_DISPLAY_DRAW_VIEW
+    };
+    xQueueSend(update_display_queue, &update_display_ctx, 0);
+}
+
+void menu_action_view_wrapped_text(void *arg) {
+    curr_view = VIEW_WRAPPED_TEXT;
+    update_display_ctx_t update_display_ctx = {
+        .actions = UPDATE_DISPLAY_DRAW_VIEW
+    };
+    xQueueSend(update_display_queue, &update_display_ctx, 0);
+}
+
+void menu_action_clear_error_code(void *arg) {
+    error_bits = 0x00;
+    xTaskNotifyGiveIndexed(error_bits_task_handle, 0);
+}
+
+void menu_action_update_cc(void *arg) {
+    xTaskNotifyGiveIndexed(cc_task_handle, 0);
+    xTimerReset(cc_refresh_timer, 0);
+    menu_action_exit();
+}
+
+void menu_action_update_forecasts(void *arg) {
+    xTaskNotifyGiveIndexed(forecast_task_handle, 0);
+    xTimerReset(forecast_refresh_timer, 0);
+    menu_action_exit();
+}
+
 void perform_menu_action() {
-    update_display_ctx_t update_display_ctx = {0};
-	// Back (go back to the previous menu (parent node's parent))
-	if (string_compare(MENU_OPTION_BACK, curr_menu_node->data, 4)) {
-        menu_action_back();ESP_LOGI(TAG_INFO, "Adding image to cache ...");
-    } else if (string_compare(MENU_OPTION_SYSTEM_INFO, curr_menu_node->data, -1)) {
-        curr_view = VIEW_SI;
-        update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_VIEW;
-        xQueueSend(update_display_queue, &update_display_ctx, 0);
-	} else if (string_compare(MENU_OPTION_CLEAR_ERROR_CODE, curr_menu_node->data, -1)) {
-        error_bits = 0x00;
-        xTaskNotifyGiveIndexed(error_bits_task_handle, 0);
-    } else if (string_compare(MENU_OPTION_UPDATE_CC, curr_menu_node->data, -1)) {
-        xTaskNotifyGiveIndexed(cc_task_handle, 0);
-        xTimerReset(cc_refresh_timer, 0);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_UPDATE_FORECASTS, curr_menu_node->data, -1)) {
-        xTaskNotifyGiveIndexed(forecast_task_handle, 0);
-        xTimerReset(forecast_refresh_timer, 0);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_CLEAR, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_CLEAR);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_CLOUDY, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_CLOUDY);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_FOG, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_FOG);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_PARTLY_CLOUDY, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_PARTLY_CLOUDY);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_SNOW, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_SNOW);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_SCATTERED_SHOWERS, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_SCATTERED_SHOWERS);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_THUNDERSTORM, curr_menu_node->data, -1)) {
-        memset(main_state_list.root_node->cc.desc, 0, DESC_BUFFER_SIZE);
-        snprintf(main_state_list.root_node->cc.desc, DESC_BUFFER_SIZE, "%s", MENU_OPTION_THUNDERSTORM);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_TORNADO_WARNING, curr_menu_node->data, -1)) {
-        alerts_add_test_alert(MENU_OPTION_TORNADO_WARNING, JSON_EXTREME);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_TORNADO_WATCH, curr_menu_node->data, -1)) {
-        alerts_add_test_alert(MENU_OPTION_TORNADO_WATCH, JSON_MODERATE);
-        menu_action_exit();
-    } else if (string_compare(MENU_OPTION_WRAPPED_TEXT, curr_menu_node->data, -1)) {
-        curr_view = VIEW_WRAPPED_TEXT;
-        update_display_ctx.actions |= UPDATE_DISPLAY_DRAW_VIEW;
-        xQueueSend(update_display_queue, &update_display_ctx, 0);
-    }
+    curr_menu_node->menu_map_item->function(curr_menu_node->menu_map_item->arg);
 }
 
 menu_node_t* create_menu_nodes(cJSON *curr_json, menu_node_t *parent_node, bool part_of_array) {
     // Create menu node.
     menu_node_t *new_node = (menu_node_t*) heap_caps_calloc(1, sizeof(menu_node_t), 
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    snprintf(new_node->data, MENU_NODE_DATA_BUFFER_SIZE, "%s", 
-        part_of_array ? curr_json->valuestring : curr_json->string);
+    char *str = part_of_array ? curr_json->valuestring : curr_json->string;
+    snprintf(new_node->data, MENU_NODE_DATA_BUFFER_SIZE, "%s", str);
+    for (int i = 0; i < 15; i++) {
+        if (string_compare(str, menu_function_map_items[i].option, -1)) {
+            new_node->menu_map_item = &menu_function_map_items[i];
+            break;
+        }
+    }
     if (parent_node != NULL && parent_node->first_child == NULL) {
         parent_node->first_child = new_node;
     }

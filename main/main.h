@@ -401,13 +401,6 @@ const gpio_num_t PIN_INC_DATA_LED = (gpio_num_t) GPIO_NUM_26;
 // Structs
 //*********************************************************************************************************************
 
-typedef struct menu_node {
-	char data[MENU_NODE_DATA_BUFFER_SIZE];
-	struct menu_node *first_child;
-	struct menu_node *next_sibling;
-	struct menu_node *prev_sibling;
-} menu_node_t;
-
 typedef struct alert_node {
   char data[MENU_NODE_DATA_BUFFER_SIZE];
   char severity[SEVERITY_BUFFER_SIZE];
@@ -477,6 +470,25 @@ typedef struct bitmap_image_cache_node {
   char image_label[FILE_NAME_BUFFER_SIZE];
   struct bitmap_image_cache_node *next_node;
 } bitmap_image_cache_node_t;
+
+typedef struct {
+  char option[MENU_OPTION_BUFFER_SIZE];
+  void *arg;
+  void (*function)(void *arg);
+} menu_function_map_item_t;
+
+typedef struct menu_node {
+	char data[MENU_NODE_DATA_BUFFER_SIZE];
+	struct menu_node *first_child;
+	struct menu_node *next_sibling;
+	struct menu_node *prev_sibling;
+  menu_function_map_item_t *menu_map_item;
+} menu_node_t;
+
+typedef struct {
+  char event[ALERT_EVENT_BUFFER_SIZE];
+  char severity[SEVERITY_BUFFER_SIZE];
+} test_alert_ctx_t;
 
 // Global vars
 //*********************************************************************************************************************
@@ -604,9 +616,18 @@ void set_curr_mode_state(uint8_t new_curr_state);
 //*********************************************************************************************************************
 
 menu_node_t* menu_nodes_find_gp_node(menu_node_t *node, menu_node_t *grandparent_node);
+
 void menu_action_exit();
-void menu_action_back();
+void menu_action_back(void *arg);
+void menu_action_set_cc(void *arg);
+void menu_action_add_test_alert(void *arg);
+void menu_action_view_si(void *arg);
+void menu_action_view_wrapped_text(void *arg);
+void menu_action_clear_error_code(void *arg);
+void menu_action_update_cc(void *arg);
+void menu_action_update_forecasts(void *arg);
 void menu_action_perform();
+
 menu_node_t* menu_nodes_create(cJSON *curr_json, menu_node_t *parent_node, bool is_array);
 
 //*********************************************************************************************************************
@@ -737,5 +758,28 @@ void init_fs();
 void init_main_states();
 
 void handle_init_error(const char *error_msg);
+
+//*********************************************************************************************************************
+
+// Menu functions
+menu_function_map_item_t menu_function_map_items[15] = {
+  {MENU_OPTION_BACK, NULL, menu_action_back},
+  {MENU_OPTION_SYSTEM_INFO, NULL, menu_action_view_si},
+  {MENU_OPTION_WRAPPED_TEXT, NULL, menu_action_view_wrapped_text},
+  {MENU_OPTION_CLEAR_ERROR_CODE, NULL, menu_action_clear_error_code},
+  {MENU_OPTION_UPDATE_CC, NULL, menu_action_update_cc},
+  {MENU_OPTION_UPDATE_FORECASTS, NULL, menu_action_update_forecasts},
+  {MENU_OPTION_CLEAR, CC_CLEAR, menu_action_set_cc},
+  {MENU_OPTION_CLOUDY, CC_CLOUDY, menu_action_set_cc},
+  {MENU_OPTION_FOG, CC_FOG, menu_action_set_cc},
+  {MENU_OPTION_PARTLY_CLOUDY, CC_PARTLY, menu_action_set_cc},
+  {MENU_OPTION_SCATTERED_SHOWERS, CC_RAIN, menu_action_set_cc},
+  {MENU_OPTION_SNOW, CC_SNOW, menu_action_set_cc},
+  {MENU_OPTION_THUNDERSTORM, MENU_OPTION_THUNDERSTORM, menu_action_set_cc},
+  {MENU_OPTION_TORNADO_WARNING, &(test_alert_ctx_t){.event = MENU_OPTION_TORNADO_WARNING, .severity = JSON_EXTREME}, 
+    menu_action_add_test_alert},
+  {MENU_OPTION_TORNADO_WATCH, &(test_alert_ctx_t){.event = MENU_OPTION_TORNADO_WATCH, .severity = JSON_SEVERE}, 
+    menu_action_add_test_alert}
+};
 
 #endif
