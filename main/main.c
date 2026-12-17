@@ -775,7 +775,6 @@ void draw_condition_fog(int size, int x, int y, uint32_t scale) {
 }
 
 void draw_condition_partly_cloudy(int size, int x, int y, uint32_t scale, bool time_sensitive) {
-    ESP_LOGI(TAG_INFO, "Condition contains \"partly\"");
     uint16_t *sun_bitmap = time_sensitive ? get_image_data(is_night ? FILE_MOON_BIN : FILE_SUN_BIN, IMG_ARR_SIZE) : 
         get_image_data(FILE_SUN_BIN, IMG_ARR_SIZE);
     uint16_t *cloud_bitmap = get_image_data(FILE_CLOUD_BIN, IMG_ARR_SIZE);
@@ -1382,20 +1381,20 @@ bool update_curr_conditions() {
 
     if (wind_dir_f <= 15.0f || wind_dir_f > 345.0f) {           // North
         snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_N);
-    } else if (wind_dir_f > 15.0f && wind_dir_f <= 75.0f) {     // North-west
-        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_NW);
-    } else if (wind_dir_f > 75.0f && wind_dir_f <= 105.0f) {    // West
-        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_W);
-    } else if (wind_dir_f > 105.0f && wind_dir_f <= 165.0f) {   // South-west
-        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_SW);
+    } else if (wind_dir_f > 15.0f && wind_dir_f <= 75.0f) {     // North-east
+        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_NE);
+    } else if (wind_dir_f > 75.0f && wind_dir_f <= 105.0f) {    // East
+        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_E);
+    } else if (wind_dir_f > 105.0f && wind_dir_f <= 165.0f) {   // South-east
+        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_SE);
     } else if (wind_dir_f > 165.0f && wind_dir_f <= 195.0f) {   // South
         snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_S);
-    } else if (wind_dir_f > 195.0f && wind_dir_f <= 255.0f) {   // South-east
-        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_SE);
-    } else if (wind_dir_f > 255.0f && wind_dir_f <= 285.0f) {   // East
-        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_E);
-    } else {                                                            // North-east
-        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_NE);
+    } else if (wind_dir_f > 195.0f && wind_dir_f <= 255.0f) {   // South-west
+        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_SW);
+    } else if (wind_dir_f > 255.0f && wind_dir_f <= 285.0f) {   // West
+        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_W);
+    } else {                                                    // North-west
+        snprintf(wind_dir_buffer, WIND_DIR_BUFFER_SIZE, "%s", WIND_DIR_NW);
     }
 
     // Update the current conditions main state node with the retrieved data.
